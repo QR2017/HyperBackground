@@ -774,8 +774,15 @@ object BackgroundApplier {
         if (!globalWallpaperAllowedFor(packageName)) return true
 
         if (BackgroundContract.PACKAGE_SETTINGS == packageName) {
+            // MiuiSettings 首页走 home 通道（applyHome），global 一律跳过。
             if ("com.android.settings.MiuiSettings" == className) return true
-            return activity.getAdditionalInstanceField(DEVICE_ACTIVE) == true
+            // 「我的设备」流程有自己的 device 通道。
+            if (activity.getAdditionalInstanceField(DEVICE_ACTIVE) == true) return true
+            // 其余设置页（SubSettings / Settings$XxxActivity / 应用信息 / 应用设置 …）放开全局背景。
+            // 原实现这里直接 return true 跳过整个包，导致应用设置这类二级页根本没有背景图，
+            // 于是不论怎么清白色底都只看到灰底——这才是「浅色下永远是白」的最后一块。
+            // 仍排除解锁/凭据/指纹/向导这类不该出现自定义背景的页面。
+            return isSettingsSystemOnlyPage(className)
         }
 
         // Only known full-screen settings surfaces are accepted in cross-package processes.
@@ -1002,6 +1009,29 @@ object BackgroundApplier {
             || n.contains("appusage")
             || n.contains("screen")
             || n.contains("settings")
+    }
+
+    /**
+     * 设置包里**不该**铺自定义背景的系统页面：解锁、凭据、生物识别、开机向导、恢复出厂。
+     * 这些页面要么涉及安全输入，要么是全屏流程页，铺背景既无用又容易干扰。
+     */
+    private fun isSettingsSystemOnlyPage(className: String?): Boolean {
+        if (className == null) return false
+        val n = className.lowercase()
+        return n.contains("confirm")
+            || n.contains("lockpattern")
+            || n.contains("lockpassword")
+            || n.contains("chooselock")
+            || n.contains("fingerprint")
+            || n.contains("biometric")
+            || n.contains("faceunlock")
+            || n.contains("faceenroll")
+            || n.contains("setupwizard")
+            || n.contains("factoryreset")
+            || n.contains("masterclear")
+            || n.contains("cryptkeeper")
+            || n.contains("simlock")
+            || n.contains("localtests")
     }
 
     // 通讯录主界面（PeopleActivity）、联系人详情页（SubActivity 承载 ContactDetailAtyFragment /
