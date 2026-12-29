@@ -32,8 +32,16 @@ internal object DiagnosticsTrace {
     /** 模块自身偏好里的开关；与背景通道同一份 SharedPreferences。 */
     private const val KEY_ENABLED = "diag_trace_enabled"
 
-    /** 输出目录（root 权限写入）。 */
-    private const val OUT_DIR = "/sdcard/HyperBG"
+    /**
+     * 候选输出目录，按顺序尝试。
+     * HyperOS 上 /sdcard 是 FUSE 挂载，某些 root 方案写不进去，因此多备几个落点；
+     * /data/local/tmp 一定可写，可用 adb pull 取回。
+     */
+    private val OUT_DIRS = listOf(
+        "/sdcard/HyperBG",
+        "/sdcard/Download/HyperBG",
+        "/data/local/tmp/HyperBG",
+    )
 
     /** 每次 resume 后采样的延迟（毫秒）：先抓首帧，再抓稳定态。 */
     private val SNAPSHOT_DELAYS = longArrayOf(0L, 350L, 1200L)
@@ -69,6 +77,38 @@ internal object DiagnosticsTrace {
             }
         }
         HookRuntime.log("[HyperBG-trace] installed")
+        // su 可能弹授权框阻塞主线程，心跳放后台；一个进程只写一次。
+        kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-hb") {
+            runCatching { heartbeat() }
+                .onFailure { HookRuntime.log("[HyperBG-trace] heartbeat failed: $it") }
+        }
+    }
+
+    /**
+     * 安装时立刻写一个心跳文件，用来区分「模块根本没注入」和「注入了但页面没抓到」。
+     * 同时把 su 探测结果写进文件，方便判断 root 通道是否可用。
+     */
+    private fun heartbeat() {
+        val pkg = HookRuntime.targetPackage ?: "unknown"
+        val body = buildString {
+            appendLine("# HyperBackground diagnostics heartbeat")
+            appendLine("package=$pkg")
+            appendLine("moduleVersion=${BuildConfig.VERSION_NAME}")
+            appendLine("time=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())}")
+            val probe = runCatching { RootShell.run("id") }
+            val result = probe.getOrNull()
+            appendLine("suExit=${result?.exitCode ?: -999}")
+            appendLine("suStdout=${result?.stdout?.replace("\n", " ") ?: probe.exceptionOrNull()}")
+            appendLine("suStderr=${result?.stderr?.replace("\n", " ") ?: ""}")
+        }
+        val name = "_installed-$pkg.txt"
+        for (dir in OUT_DIRS) {
+            if (writeViaRootRaw(body, name, dir)) {
+                HookRuntime.log("[HyperBG-trace] heartbeat ok -> $dir/$name")
+                return
+            }
+        }
+        HookRuntime.log("[HyperBG-trace] heartbeat failed on all dirs")
     }
 
     private fun enabled(): Boolean = try {
@@ -117,7 +157,11 @@ internal object DiagnosticsTrace {
         val body = lines.joinToString("\n")
         val slug = activityName.substringAfterLast('.').ifEmpty { "Activity" }
         val tag = "trace-$packageName-$slug-${delay}ms.txt"
-        write(activity, body, tag)
+        // 写盘走 su，可能阻塞，放后台线程
+        kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-w") {
+            runCatching { write(activity, body, tag) }
+                .onFailure { HookRuntime.log("[HyperBG-trace] write failed: $it") }
+        }
     }
 
     private fun readThemeMode(activity: Activity): String = try {
@@ -235,20 +279,48 @@ internal object DiagnosticsTrace {
             HookRuntime.log("[HyperBG-trace] write temp failed: $tmp")
             return
         }
-        if (writeViaRoot(tmp, fileName)) return
-        // root 不可用时退回 /data/local/tmp（部分设备 shell 可读）。
-        writeViaRoot(tmp, fileName, "/data/local/tmp/HyperBG")
+        for (dir in OUT_DIRS) {
+            if (writeViaRoot(tmp, fileName, dir)) break
+        }
     }
 
-    private fun writeViaRoot(source: File, fileName: String, dir: String = OUT_DIR): Boolean {
-        val result = try {
-            RootShell.run("mkdir -p '$dir'; cp '${source.absolutePath}' '$dir/$fileName'; chmod 644 '$dir/$fileName'")
-        } catch (error: Throwable) {
-            RootShell.CommandResult("", error.toString(), -1)
-        }
+    private fun writeViaRoot(source: File, fileName: String, dir: String): Boolean {
+        val result = runRoot(
+            "mkdir -p '$dir'; cp '${source.absolutePath}' '$dir/$fileName'; " +
+                "chmod 644 '$dir/$fileName'; " + scanCommand("$dir/$fileName"),
+        )
         HookRuntime.log(
-            "[HyperBG-trace] wrote $dir/$fileName exit=${result.exitCode} ${result.stderr.take(120)}",
+            "[HyperBG-trace] wrote $dir/$fileName exit=${result.exitCode} ${result.stderr.take(160)}",
+        )
+        return result.success && source.exists()
+    }
+
+    /**
+     * 直接写字符串（心跳用，没有 cache 中转）。
+     * 用 base64 传输内容，避免正文里的引号/换行在 shell 单引号里炸开。
+     */
+    private fun writeViaRootRaw(body: String, fileName: String, dir: String): Boolean {
+        val encoded = android.util.Base64.encodeToString(
+            body.toByteArray(), android.util.Base64.NO_WRAP,
+        )
+        val result = runRoot(
+            "mkdir -p '$dir'; echo '$encoded' | base64 -d > '$dir/$fileName'; " +
+                "chmod 644 '$dir/$fileName'; " + scanCommand("$dir/$fileName"),
         )
         return result.success
+    }
+
+    /**
+     * 通知媒体库扫描。
+     * root 直接 cp 到 /sdcard 的文件不会自动出现在文件管理器里，必须广播一次
+     * MEDIA_SCANNER_SCAN_FILE，否则用户在 /sdcard 下根本看不到 HyperBG 目录。
+     */
+    private fun scanCommand(path: String): String =
+        "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$path' >/dev/null 2>&1 || true"
+
+    private fun runRoot(command: String): RootShell.CommandResult = try {
+        RootShell.run(command)
+    } catch (error: Throwable) {
+        RootShell.CommandResult("", error.toString(), -1)
     }
 }
