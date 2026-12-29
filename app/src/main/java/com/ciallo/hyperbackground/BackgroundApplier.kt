@@ -100,7 +100,8 @@ object BackgroundApplier {
     /** 一行文本，写进 trace 头部。 */
     fun debugStats(): String =
         "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount " +
-            "strippedDecorations=$decorationStripCount skip=$lastSkipReason"
+            "strippedDecorations=$decorationStripCount " +
+            SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason"
 
     // Namespace Xposed additional fields with the stable application id so sessions cannot
     // collide with another module using similar field names inside the hooked process.
@@ -1536,6 +1537,9 @@ object BackgroundApplier {
                 if (settings && settingsCleanupAllowedFor(activity.packageName)) {
                     sampledColors.clear()
                     adaptSettingsCardsOnly(activity, root)
+                    // 首页是「白条」最重的一页：列表自己 onDraw 铺整块白底，
+                    // 视图树里 bg/fg 全空，只能关掉它的自绘。
+                    SelfDrawnSurfaceSuppressor.attach(activity, root)
                     observedActivity = activity
                     rescanDeadline = SystemClock.uptimeMillis() + RESCAN_WINDOW_MS
                     if (layoutListener == null) installLayoutRescan(root)
@@ -1554,6 +1558,7 @@ object BackgroundApplier {
             sampledColors.clear()
             if (settings) {
                 clearSettingsPageSurfaces(activity, root, root, 0)
+                SelfDrawnSurfaceSuppressor.attach(activity, root)
             } else {
                 clearPageSurfaces(activity, root, root, 0)
             }
@@ -1636,8 +1641,10 @@ object BackgroundApplier {
                 sampledColors.clear()
                 if (cardsOnly) {
                     adaptSettingsCardsOnly(activity, observed)
+                    SelfDrawnSurfaceSuppressor.attach(activity, observed)
                 } else if (settings) {
                     clearSettingsPageSurfaces(activity, observed, observed, 0)
+                    SelfDrawnSurfaceSuppressor.attach(activity, observed)
                 } else {
                     clearPageSurfaces(activity, observed, observed, 0)
                 }

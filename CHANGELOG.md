@@ -2,6 +2,14 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
+## 1.4.7-diag21
+
+### 修复
+
+- **滚动时整页消失**：diag18~diag20 的「消融实验 / 逐层下降搜索」为了取证会把候选层 `alpha` 置 0、读一次像素再恢复。任何一步提前返回（取位图失败、页面被 RecyclerView 换掉、Activity 重建）都会把那层永久留在 `alpha=0`；滚动手势又会改变页面内容签名、触发新一轮实验，与上一轮未恢复的层叠加，于是整页消失。这两套实验**代码已整体删除**，诊断从此只读：只做像素采样与视图树摘要，一行控件都不动。
+- **设置页白条（视图树里 bg/fg 全空那一条）**：像素取证（diag16~diag20）已确定白不在任何 View 的 `background`/`foreground` 上，而是列表容器**自己在 `onDraw` 里铺的整块白底**（MIUIX 的 ItemDecoration / 子类 onDraw）。新增 `SelfDrawnSurfaceSuppressor`：只对设置页的列表容器（类名含 `RecyclerView`，或 id 为 `scroll_headers` / `preference_recyclerview` / `recycler_view` / `list_container`）沿继承链 hook 真正实现 `onDraw` 的类，**对登记过的实例跳过自绘**。子 View 仍由 `dispatchDraw` 正常绘制，列表内容、滚动、点击都不受影响；其它 RecyclerView 完全不受影响。
+- `debugStats` 增加 `onDrawSuppressed=<登记实例数>/<已 hook 类数>`，用来确认这条通道真的跑到了。
+
 ## 1.4.7-diag20
 
 ### 修复
