@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag19
+## 1.4.7-diag20
 
 ### 修复
 
@@ -19,6 +19,14 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
 - 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 - **修正上一版的无效改法**：`Drawable.setAlpha()` 对 MIUIX 的 `CardStateDrawable`（自绘 drawable）不生效——diag8 采样到的颜色是 `#FF000000`（纯黑），与肉眼看到的白完全不符，说明它的填充色不在 `constantState` 里，`alpha` 那条路走不通。改为给它挂 `PorterDuffColorFilter(0x4DFFFFFF, SRC_ATOP)`：逐像素替换成 30% 白、保留原图形 alpha，圆角与按下态形状都不变。还原时 `colorFilter = null`。
+- **消融实验定案：白色由列表自身绘制，不在任何 View 的 bg/fg**。diag19 结果：
+  `baseline=#FFFFFF,#FFFFFF,#FFFFFF`；藏掉 `main_content_scrollable_container` / `NestedHeaderLayout` /
+  `SpringBackLayout` / `RecyclerView#scroll_headers` 后全部变成 `#C59892,#F8F2EE,#71747A`（背景图透出）；
+  藏掉无关的 `search_result_ll` 则毫无变化。
+- **本版改为逐层下降搜索**：从 `RecyclerView#scroll_headers` 开始，逐个把子 View 的 `alpha` 置 0 并读像素；
+  白色消失就往那一支继续钻，直到叶子节点。答案由实验落到具体控件，不需要我再列候选。
+- 同时输出 `decoReport=`：把类层次里所有名字/类型像 `ItemDecoration` 的字段与公共方法抖出来。
+  上一版 `strippedDecorations=0` 有两种解释（真没有装饰 / 字段名不对），这行把两者分开。
 - **日志只写我要的内容**（用户指出）。之前让用户在几万字里手动找 `ablate` 段，属于设计失误。
   本版额外生成一个结论文件 `Download/HyperBG/HyperBG-ablate-<版本>-<包名>.txt`，只有：版本、包名、
   每个候选层隐藏后三个采样点的颜色、以及 `pxWhiteCount`。几百字节，一眼看完。完整树 dump 同时收窄

@@ -315,6 +315,11 @@ internal object DiagnosticsTrace {
         if (delay >= 1200L) {
             runCatching { startAblation(activity, packageName, activityName) }
                 .onFailure { HookRuntime.log("[HyperBG-trace] ablate failed: $it") }
+            // 平面消融之后紧接着往下钻，答案直接落到叶子。
+            mainHandler.postDelayed({
+                runCatching { startDescent(activity, packageName, activityName) }
+                    .onFailure { HookRuntime.log("[HyperBG-trace] descent failed: $it") }
+            }, 6000L)
         }
     }
 
@@ -554,6 +559,219 @@ internal object DiagnosticsTrace {
             }, mainHandler)
         }.onFailure { bmp.recycle() }
     }
+
+    // ============ 逐层下降搜索（descent）============
+    //
+    // 平面消融已给出确定结论：藏掉列表白就消失，说明白色是列表内部画的；
+    // 而列表项 bg/fg 全空、ItemDecoration 也为 0，剩下唯一可能是某个子 View
+    // 在自己的 onDraw 里画了白。
+    //
+    // 所以不再枚举候选：从 RecyclerView 开始，逐个藏掉子 View，读像素判断白色
+    // 是否消失；消失了就往那一支继续钻，直到叶子。答案由实验给出，不由我猜。
+
+    private val descentStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun startDescent(activity: Activity, packageName: String, activityName: String) {
+        if (descentStarted.get() || !enabled()) return
+        if (android.os.Build.VERSION.SDK_INT < 26) return
+        val decor = activity.window?.decorView as? ViewGroup ?: return
+        val root = findById(decor, "scroll_headers") ?: return
+        descentStarted.set(true)
+        val lines = StringBuilder()
+        lines.appendLine()
+        lines.appendLine(
+            "===== section: descent $packageName/${activityName.substringAfterLast('.')} ${now()} =====",
+        )
+        // 上一版 strippedDecorations=0 可能是「字段名不对」而不是「没有装饰」。
+        // 这里把类层次里所有 List 型字段与公共装饰方法一并写出来，作为确定证据。
+        lines.appendLine("decoReport=" + decorationReport(root))
+        descend(activity, root, lines, 0, "RecyclerView#scroll_headers") {
+            lines.appendLine("===== end section =====")
+            val ctx = activity.applicationContext
+            if (ctx != null) {
+                kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-ds") {
+                    runCatching { appendSection(ctx, lines.toString()) }
+                    runCatching { appendCompact(ctx, lines.toString()) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 把根节点类层次里「像 ItemDecoration 的东西」全部抖出来：
+     * 字段名/类型/当前元素个数，以及公共方法的返回值。
+     * 目的：区分「没有装饰」和「找不到字段」——上一版正是两种可能分不清。
+     */
+    private fun decorationReport(root: View): String {
+        val sb = StringBuilder()
+        var cls: Class<*>? = root.javaClass
+        var depth = 0
+        while (cls != null && depth < 8) {
+            for (field in runCatching { cls.declaredFields }.getOrDefault(emptyArray())) {
+                val name = field.name
+                val typeName = field.type.name
+                val looksLikeDecor = name.contains("ecorat", ignoreCase = true) ||
+                    typeName.contains("ItemDecoration", ignoreCase = true)
+                if (!looksLikeDecor) continue
+                field.isAccessible = true
+                val value = runCatching { field.get(root) }.getOrNull()
+                val size = runCatching { (value as? Collection<*>)?.size }.getOrNull()
+                sb.append(field.declaringClass.simpleName).append('.').append(name)
+                    .append(':').append(field.type.simpleName)
+                if (size != null) sb.append('[').append(size).append(']')
+                sb.append(' ')
+            }
+            for (m in runCatching { cls.declaredMethods }.getOrDefault(emptyArray())) {
+                if (!m.name.contains("ecoration", ignoreCase = true)) continue
+                if (m.parameterCount != 0) continue
+                val ret = runCatching {
+                    m.isAccessible = true
+                    m.invoke(root)
+                }.getOrNull()
+                sb.append("m:").append(m.name).append("()=").append(ret).append(' ')
+            }
+            cls = cls.superclass
+            depth++
+        }
+        return if (sb.isEmpty()) "none" else sb.toString().trim()
+    }
+
+    private fun findById(view: View, targetId: String): View? {
+        if (idName(view) == targetId) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findById(view.getChildAt(i), targetId)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun descend(
+        activity: Activity,
+        view: View,
+        lines: StringBuilder,
+        depth: Int,
+        path: String,
+        done: () -> Unit,
+    ) {
+        if (depth > 7) {
+            lines.appendLine("$path: 到达深度上限，停止")
+            done()
+            return
+        }
+        val pts = pointsFor(view)
+        if (pts.isEmpty()) {
+            lines.appendLine("$path: 无有效采样点")
+            done()
+            return
+        }
+        readPixelsAt(activity, pts) { hexes ->
+            if (!hexes.any { isWhiteHex(it) }) {
+                lines.appendLine("$path: 不白 $hexes → 排除")
+                done()
+                return@readPixelsAt
+            }
+            lines.appendLine("$path: 白 $hexes ${className(view)}")
+            val group = view as? ViewGroup
+            if (group == null || group.childCount == 0) {
+                lines.appendLine("$path: **元凶**（叶子节点，自身绘制白色）")
+                done()
+                return@readPixelsAt
+            }
+            tryChildren(activity, group, lines, depth, path, 0, done)
+        }
+    }
+
+    private fun tryChildren(
+        activity: Activity,
+        group: ViewGroup,
+        lines: StringBuilder,
+        depth: Int,
+        path: String,
+        index: Int,
+        done: () -> Unit,
+    ) {
+        if (index >= group.childCount) {
+            lines.appendLine("$path: 藏掉全部子 View 仍白 → **元凶**（该层自身绘制白色）")
+            done()
+            return
+        }
+        val child = group.getChildAt(index)
+        val pts = pointsFor(child)
+        if (pts.isEmpty()) {
+            tryChildren(activity, group, lines, depth, path, index + 1, done)
+            return
+        }
+        val old = child.alpha
+        child.alpha = 0f
+        mainHandler.postDelayed({
+            readPixelsAt(activity, pts) { hexes ->
+                child.alpha = old
+                if (!hexes.any { isWhiteHex(it) }) {
+                    val childPath = "$path/$index ${className(child)}"
+                    lines.appendLine("$childPath: 藏掉后不白 $hexes → 进入该支")
+                    mainHandler.postDelayed({
+                        descend(activity, child, lines, depth + 1, childPath, done)
+                    }, 260L)
+                } else {
+                    tryChildren(activity, group, lines, depth, path, index + 1, done)
+                }
+            }
+        }, 380L)
+    }
+
+    /** 三个采样点：水平居中、靠上/中/下，避开文字密集的左右两端。 */
+    private fun pointsFor(view: View): List<Pair<Int, Int>> {
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val w = view.width
+        val h = view.height
+        if (w <= 8 || h <= 8) return emptyList()
+        val cx = loc[0] + w / 2
+        return listOf(h / 4, h / 2, h * 3 / 4).map { frac -> cx to (loc[1] + frac) }
+            .filter { (x, y) -> x > 0 && y > 0 }
+    }
+
+    private fun readPixelsAt(activity: Activity, pts: List<Pair<Int, Int>>, cb: (List<String>) -> Unit) {
+        val window = activity.window ?: return
+        val decor = window.decorView
+        val w = decor.width
+        val h = decor.height
+        if (w <= 0 || h <= 0) return
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            return
+        }
+        runCatching {
+            android.view.PixelCopy.request(window, bmp, { result ->
+                val out = if (result == android.view.PixelCopy.SUCCESS) {
+                    pts.map { (x, y) ->
+                        if (x in 0 until w && y in 0 until h) {
+                            String.format("#%08X", bmp.getPixel(x, y))
+                        } else {
+                            "?"
+                        }
+                    }
+                } else {
+                    listOf("ERR$result")
+                }
+                bmp.recycle()
+                cb(out)
+            }, mainHandler)
+        }.onFailure { bmp.recycle() }
+    }
+
+    private fun isWhiteHex(hex: String): Boolean {
+        if (hex.length != 9 || hex[0] != '#') return false
+        val v = runCatching { hex.substring(1).toLong(16) }.getOrNull() ?: return false
+        val r = ((v shr 16) and 0xFF).toInt()
+        val g = ((v shr 8) and 0xFF).toInt()
+        val b = (v and 0xFF).toInt()
+        return r > 240 && g > 240 && b > 240
+    }
+
+    private fun className(view: View): String = view.javaClass.simpleName
 
     private fun now(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
