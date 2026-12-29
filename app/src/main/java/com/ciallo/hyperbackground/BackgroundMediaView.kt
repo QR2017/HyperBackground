@@ -34,6 +34,20 @@ internal class BackgroundMediaView(
 ) : FrameLayout(context), TextureView.SurfaceTextureListener {
 
     private var imageView: ImageView? = null
+
+    /**
+     * 底图：同一张图片压暗后铺满，作为不透明衬底。
+     *
+     * 解决的问题：`alpha = opacity/100` 作用在图上，而图下面是不透明的窗口底色
+     * （浅色主题下是 #FFF3F3F3）。于是「60% 图 + 40% 白」把照片漂成一片惨白；
+     * 深色主题底色是黑的，「60% 图 + 40% 黑」只是变暗，所以只有深色看着正常。
+     *
+     * 加这一层之后，透明度叠的是「压暗的同图」，永远不会露出窗口底色。
+     * 压暗系数随透明度联动：opacity=100 时系数 1.0（完全被上层盖住），
+     * opacity 越低系数越低 —— 滑块仍然表现为「越低越淡」，但淡的是图自己，不是白。
+     */
+    private var baseView: ImageView? = null
+    private var baseDrawable: Drawable? = null
     private var textureView: TextureView? = null
     private var imageDrawable: Drawable? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -76,7 +90,9 @@ internal class BackgroundMediaView(
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO)
         isClickable = false
         isFocusable = false
-        alpha = source.opacity / 100f
+        // 图片走「双层」方案（见 baseView 注释）：容器必须保持不透明，透明度下沉到图层。
+        // 视频无法复制一层纹理，仍沿用容器 alpha。
+        alpha = if (source.isVideo()) source.opacity / 100f else 1f
         if (Build.VERSION.SDK_INT >= 31 && source.blurEnabled && source.blurRadius > 0) {
             val radius = source.blurRadius.toFloat()
             setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
@@ -118,6 +134,8 @@ internal class BackgroundMediaView(
 
     fun dispose() {
         disposed = true
+        baseView?.setImageDrawable(null)
+        baseDrawable = null
         onReady = null
         onImageDisplayBoundsChanged = null
         lastImageDisplayBounds = null
@@ -143,6 +161,18 @@ internal class BackgroundMediaView(
         }
         imageView = view
         view.adjustViewBounds = false
+        // 底图先加，保证绘制顺序在下（后加的在上）。
+        val base = ImageView(context)
+        base.adjustViewBounds = false
+        base.isClickable = false
+        base.isFocusable = false
+        baseView = base
+        addView(
+            base, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        )
         addView(
             view, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -172,6 +202,25 @@ internal class BackgroundMediaView(
     private fun bindImage(drawable: Drawable) {
         imageDrawable = drawable
         imageView?.setImageDrawable(drawable)
+        // 动态图（GIF/WebP 动图）不复制第二份：AnimatedImageDrawable 两实例共享底层帧序列，
+        // 互相 stop/start 会打架。这类图退回旧行为（容器 alpha + 不垫底图）。
+        val animated = drawable is AnimatedImageDrawable
+        val copy = if (animated) {
+            null
+        } else {
+            try {
+                drawable.constantState?.newDrawable(resources)?.mutate()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        baseDrawable = copy
+        baseView?.setImageDrawable(copy)
+        applyBaseDim()
+        // 静态图：透明度下沉到上层，容器保持不透明，底下永远有同图衬底。
+        // 动态图/副本失败：退回容器 alpha（原来的行为）。
+        alpha = if (copy == null) source.opacity.coerceIn(0, 100) / 100f else 1f
+        imageView?.alpha = if (copy == null) 1f else source.opacity.coerceIn(0, 100) / 100f
         applyImageBrightness()
         applyImageScale()
         (drawable as? AnimatedImageDrawable)?.let {
@@ -202,6 +251,31 @@ internal class BackgroundMediaView(
         view.colorFilter = ColorMatrixColorFilter(cm)
     }
 
+    /**
+     * 底图压暗系数随透明度联动：
+     *   result = o + (1-o)*baseScale，baseScale = 0.25 + 0.75*o
+     * o=1.0 → 1.00（上层全不透明，底图不可见）
+     * o=0.6 → 0.915（几乎原亮度，只是不再被白底漂白）
+     * o=0.2 → 0.55（明显变暗，但仍是图自己的颜色）
+     * o=0.0 → 0.25（只剩暗衬底，不会出现纯白）
+     * 亮度参数另行叠加，保持与上层一致。
+     */
+    private fun applyBaseDim() {
+        val view = baseView ?: return
+        if (baseDrawable == null) {
+            view.alpha = 0f
+            return
+        }
+        val o = source.opacity.coerceIn(0, 100) / 100f
+        val dim = 0.25f + 0.75f * o
+        val brightness = source.brightness / 100f
+        val scale = (dim * brightness).coerceIn(0f, 1f)
+        val cm = ColorMatrix()
+        cm.setScale(scale, scale, scale, 1f)
+        view.colorFilter = ColorMatrixColorFilter(cm)
+        view.alpha = 1f
+    }
+
     // 仅首页（HOME）与拨号盘（CONTACTS_DIALPAD）提供缩放/定位滑块，用 MATRIX 微调；
     // 其它通道（全局二级页 GLOBAL、通讯录整页 CONTACTS 等）无缩放参数（zoom 恒 100、
     // focus 恒 50），直接用系统 CENTER_CROP 等比铺满并居中，既不出现矩阵错位，也不挂
@@ -215,6 +289,10 @@ internal class BackgroundMediaView(
         if (!matrixScaled) {
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             view.imageMatrix = null
+            baseView?.let {
+                it.scaleType = ImageView.ScaleType.CENTER_CROP
+                it.imageMatrix = null
+            }
             return
         }
         // MATRIX 定位依赖 media 的屏幕坐标（getLocationOnScreen），需在布局后（进入视图树、位置确定）计算，
@@ -257,6 +335,7 @@ internal class BackgroundMediaView(
             matrix.setScale(scale, scale)
             matrix.postTranslate(Math.round(dx).toFloat(), Math.round(dy).toFloat())
             view.imageMatrix = matrix
+            baseView?.imageMatrix = matrix
             publishImageDisplayBounds(matrix, dw, dh, zoom)
             return
         }
@@ -276,6 +355,7 @@ internal class BackgroundMediaView(
         matrix.setScale(scale, scale)
         matrix.postTranslate(Math.round(dx).toFloat(), Math.round(dy).toFloat())
         view.imageMatrix = matrix
+        baseView?.imageMatrix = matrix
         publishImageDisplayBounds(matrix, dw, dh, zoom)
     }
 
