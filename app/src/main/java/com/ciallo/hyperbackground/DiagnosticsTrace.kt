@@ -10,13 +10,16 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import com.ciallo.hyperbackground.util.RootShell
 import com.ciallo.hyperbackground.util.hookMethod
 import java.io.File
+import android.widget.TextView
 import java.util.WeakHashMap
 
 /**
@@ -53,7 +56,22 @@ internal object DiagnosticsTrace {
      * 单文件追加日志：全进程只产出一个文件，心跳与每份 trace 都是文件里的一段，
      * 用户导出时不用再拼 6 个 txt（diag9 现场就是 2 个心跳 + 4 份 trace）。
      */
-    private val LOG_FILE = "HyperBG-log-${BuildConfig.VERSION_NAME}.txt"
+    /**
+     * 日志文件名按「包名」分开。
+     *
+     * 原先是全进程共用一个 `HyperBG-log-<版本>.txt`，这是 diag12 丢掉所有页面的元凶：
+     * 每个被注入的 app 进程各有一份内存缓冲，写盘时先按同名删旧文件再整份重写，
+     * 于是「最后写盘的那个进程」把别的进程记录整个覆盖掉——
+     * 用户明明开了十几个页面，文件里只剩最后停留的那一页。
+     *
+     * MediaStore 里跨 app 读写别人的文件是不允许的（本 fork 的 su 通道也不可用），
+     * 所以「一个文件装所有 app」在无 root 前提下做不到。改为一个 app 一个文件，
+     * 设置相关页面通常只会产出 1~2 个文件，且每个都完整。
+     */
+    private fun logFile(): String {
+        val pkg = runCatching { HookRuntime.targetPackage }.getOrNull() ?: "unknown"
+        return "HyperBG-log-${BuildConfig.VERSION_NAME}-$pkg.txt"
+    }
 
     /** 每个进程只在文件开头写一次会话信息。 */
     private val sessionOpened = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -66,12 +84,27 @@ internal object DiagnosticsTrace {
 
     private const val MAX_DEPTH = 40
 
+    /** 同一个 Activity 最多记录几轮（换页会消耗一轮）。 */
+    private const val MAX_ROUNDS_PER_ACTIVITY = 12
+
     private var installed = false
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    /** 每个 Activity 只记录一次 resume 序列，避免来回切页重复写盘。 */
-    private val dumped = WeakHashMap<Activity, Boolean>()
+    /**
+     * 去重键从「Activity 实例」改成「页面内容签名」。
+     *
+     * 原实现按实例去重，结果 `SubSettings` 这种「一个实例承载多个设置页」的容器
+     * 只记录第一次停留的页面，之后在同一 Activity 里换页一律被当成重复跳过。
+     * 现在按可见文字组成的签名判断是否同一页，换页就重新记。
+     */
+    private val lastSignature = WeakHashMap<Activity, String>()
+
+    /** 每个 Activity 最多记几轮，防止滚动/动态文案把日志刷爆。 */
+    private val dumpRounds = HashMap<String, Int>()
+
+    /** 页面内容变化检测的节流时间。 */
+    private var lastWatchAt = 0L
 
     private val sampled = HashMap<String, Int>()
 
@@ -138,8 +171,15 @@ internal object DiagnosticsTrace {
 
     private fun schedule(activity: Activity) {
         if (!enabled()) return
-        if (dumped.containsKey(activity)) return
-        dumped[activity] = true
+        val sig = quickSignature(activity)
+        if (lastSignature[activity] == sig) return
+        if (isFinishing(activity)) return
+        val key = activity.javaClass.name
+        val rounds = dumpRounds[key] ?: 0
+        if (rounds >= MAX_ROUNDS_PER_ACTIVITY) return
+        dumpRounds[key] = rounds + 1
+        lastSignature[activity] = sig
+        watchContentChange(activity)
         val packageName = activity.packageName
         val activityName = activity.javaClass.name
         for (delay in SNAPSHOT_DELAYS) {
@@ -148,6 +188,66 @@ internal object DiagnosticsTrace {
                     .onFailure { HookRuntime.log("[HyperBG-trace] dump failed: $it") }
             }, delay)
         }
+    }
+
+    private fun isFinishing(activity: Activity): Boolean =
+        activity.isFinishing || activity.isDestroyed
+
+    /**
+     * 监听页面内换页。
+     *
+     * 设置类 app 的「列表页 → 二级页」多数发生在同一个 Activity 内（Fragment 事务），
+     * 不会触发 Activity.onResume，所以只挂 onPostResume 会漏掉绝大部分页面。
+     * 这里挂一个全局布局监听，用内容签名判断是否换了页，换了就补记一轮。
+     */
+    private fun watchContentChange(activity: Activity) {
+        // 每个 Activity 只挂一个监听器：schedule() 会在每次换页时被调用，
+        // 若在此处无条件 addOnGlobalLayoutListener，监听器会不断堆积。
+        if (watchedActivities.containsKey(activity)) return
+        val root = activity.window?.decorView as? ViewGroup ?: return
+        val observer = root.viewTreeObserver
+        if (!observer.isAlive) return
+        watchedActivities[activity] = true
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastWatchAt < 800L) return@OnGlobalLayoutListener
+            lastWatchAt = now
+            if (isFinishing(activity)) return@OnGlobalLayoutListener
+            if (!enabled()) return@OnGlobalLayoutListener
+            val sig = quickSignature(activity)
+            if (lastSignature[activity] != sig) schedule(activity)
+        }
+        observer.addOnGlobalLayoutListener(listener)
+        watchers.add(listener to root)
+    }
+
+    /** 已挂监听器的 Activity，避免重复挂载。 */
+    private val watchedActivities = WeakHashMap<Activity, Boolean>()
+
+    /** 监听器需要留引用，否则可能被回收；Activity 销毁后统一摘掉。 */
+    private val watchers = ArrayList<Pair<ViewTreeObserver.OnGlobalLayoutListener, ViewGroup>>()
+
+    /**
+     * 页面内容签名：取若干条短文本拼起来。
+     * 设置页面的标题、条目文案各不相同，足够区分「列表页 / 二级页 / 弹窗」。
+     */
+    private fun quickSignature(activity: Activity): String {
+        val root = activity.window?.decorView as? ViewGroup ?: return "?"
+        val sb = StringBuilder()
+        var visited = 0
+        fun walk(view: View, depth: Int) {
+            if (visited >= 400 || sb.length >= 300) return
+            visited++
+            if (view is TextView) {
+                val t = view.text?.toString()?.trim()
+                if (!t.isNullOrEmpty() && t.length < 30) sb.append(t).append('|')
+            }
+            if (view is ViewGroup && depth < 12) {
+                for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return sb.toString()
     }
 
     private fun dump(activity: Activity, packageName: String, activityName: String, delay: Long) {
@@ -367,14 +467,15 @@ internal object DiagnosticsTrace {
             }
             fileBuffer.toString()
         }
-        if (writeViaMediaStore(context, LOG_FILE, snapshot.toByteArray())) {
-            HookRuntime.log("[HyperBG-trace] appended -> Download/HyperBG/$LOG_FILE (${snapshot.length} chars)")
+        val name = logFile()
+        if (writeViaMediaStore(context, name, snapshot.toByteArray())) {
+            HookRuntime.log("[HyperBG-trace] appended -> Download/HyperBG/$name (${snapshot.length} chars)")
             return true
         }
         // MediaStore 不可用时退回 root 直写（内容 base64 传，避免引号/换行炸开 shell）。
         var ok = 0
         for (dir in OUT_DIRS) {
-            if (writeViaRootRaw(snapshot, LOG_FILE, dir)) ok++
+            if (writeViaRootRaw(snapshot, name, dir)) ok++
         }
         HookRuntime.log("[HyperBG-trace] append fallback: rootDirs=$ok/${OUT_DIRS.size}")
         return ok > 0

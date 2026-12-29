@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag13
+## 1.4.7-diag14
 
 ### 修复
 
@@ -19,6 +19,8 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
 - 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 - **修正上一版的无效改法**：`Drawable.setAlpha()` 对 MIUIX 的 `CardStateDrawable`（自绘 drawable）不生效——diag8 采样到的颜色是 `#FF000000`（纯黑），与肉眼看到的白完全不符，说明它的填充色不在 `constantState` 里，`alpha` 那条路走不通。改为给它挂 `PorterDuffColorFilter(0x4DFFFFFF, SRC_ATOP)`：逐像素替换成 30% 白、保留原图形 alpha，圆角与按下态形状都不变。还原时 `colorFilter = null`。
+- **修复日志只记录最后一个页面（diag12 现场）**：日志文件名与包名无关，而每个被注入的进程各有一份内存缓冲、写盘时先删同名旧文件再整份重写，导致「最后写盘的那个进程覆盖掉其它进程」——用户开了十几个页面，文件里只剩最后停留的一页。现改为按包名分文件（`HyperBG-log-<版本>-<包名>.txt`）。无 root 前提下跨 app 写同一文件做不到，只能一 app 一文件。
+- **修复同一 Activity 内换页不重记**：原去重键是 Activity 实例，而设置类 app 的「列表页→二级页」多在同一个 Activity 内以 Fragment 事务完成，不会触发 `onResume`。现改按页面内容签名去重，并挂全局布局监听，换页即补记一轮（每 Activity 上限 12 轮）。
 - **直接摘除设置项卡片底板**：前四版全部无效——`setAlpha` 对自绘 drawable 空转；`PorterDuff.SRC_ATOP` 保留目标 alpha（卡片本就不透明，叠完还是不透明）；`saveLayerAlpha` 包裹理论可行但只覆盖窗口期内已 inflate 的项。这版改为把 `foreground` 整个置空：该层不再绘制，白必然消失。还原路径保留原实例，`restore()` 时放回。代价是按下态高亮消失，文字颜色由 `TextColorOverride` 独立负责、不受影响。
 - **设置页重扫改为常驻**：原实现只扫 2.5 秒（`RESCAN_WINDOW_MS`），而列表项与二级页内容往往在之后才 inflate，后来出现的行永远处理不到——这是 diag9~diag12「改了没反应」的另一个根因。
 - **trace 增加 `debugStats=` 行**：输出 `adaptedCards` / `clearedSurfaces` / 最近一次 `skip` 的页面类名，用来区分「代码没跑到」和「跑到但改错了层」——前面几版一直靠猜。
