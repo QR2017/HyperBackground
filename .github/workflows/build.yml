@@ -63,15 +63,20 @@ jobs:
           HYPERBG_KEYSTORE_PASSWORD: ${{ secrets.HYPERBG_KEYSTORE_PASSWORD }}
           HYPERBG_KEY_ALIAS: ${{ secrets.HYPERBG_KEY_ALIAS }}
         run: |
-          test -n "$HYPERBG_KEYSTORE_BASE64"
-          test -n "$HYPERBG_KEYSTORE_PASSWORD"
-          test -n "$HYPERBG_KEY_ALIAS"
+          echo "b64_len=${#HYPERBG_KEYSTORE_BASE64} pw_len=${#HYPERBG_KEYSTORE_PASSWORD} alias=${HYPERBG_KEY_ALIAS}"
+          if [ -z "$HYPERBG_KEYSTORE_BASE64" ]; then echo "::error::HYPERBG_KEYSTORE_BASE64 为空或未配置"; exit 1; fi
+          if [ -z "$HYPERBG_KEYSTORE_PASSWORD" ]; then echo "::error::HYPERBG_KEYSTORE_PASSWORD 为空或未配置"; exit 1; fi
+          if [ -z "$HYPERBG_KEY_ALIAS" ]; then echo "::error::HYPERBG_KEY_ALIAS 为空或未配置"; exit 1; fi
           SIGNING_DIR="$RUNNER_TEMP/hyperbackground-signing"
           mkdir -p "$SIGNING_DIR"
           KEYSTORE="$SIGNING_DIR/hyperbackground-release.p12"
-          printf '%s' "$HYPERBG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          # 容忍粘贴时带入的空白、换行与引号
+          printf '%s' "$HYPERBG_KEYSTORE_BASE64" | tr -d ' \t\r\n"\'' | base64 --decode > "$KEYSTORE" || {
+            echo "::error::base64 解码失败：HYPERBG_KEYSTORE_BASE64 可能被截断或含非法字符"; exit 1; }
           chmod 600 "$KEYSTORE"
-          keytool -list -storetype PKCS12 -keystore "$KEYSTORE" -storepass "$HYPERBG_KEYSTORE_PASSWORD" -alias "$HYPERBG_KEY_ALIAS" >/dev/null
+          echo "p12_bytes=$(stat -c%s "$KEYSTORE")"
+          keytool -list -storetype PKCS12 -keystore "$KEYSTORE" -storepass:env HYPERBG_KEYSTORE_PASSWORD -alias "$HYPERBG_KEY_ALIAS" || {
+            echo "::error::keytool 打不开密钥库：密码或别名不匹配，或 p12 内容不完整"; exit 1; }
           echo "path=$KEYSTORE" >> "$GITHUB_OUTPUT"
 
       - name: 构建 Release APK
