@@ -38,8 +38,11 @@ internal object DiagnosticsTrace {
      * /data/local/tmp 一定可写，可用 adb pull 取回。
      */
     private val OUT_DIRS = listOf(
-        "/sdcard/HyperBG",
+        // Download 优先：Android 11+ 的文件管理器基本看不到 /sdcard 根目录下的自建文件夹，
+        // 但 Download 是标准目录，一定可见。
         "/sdcard/Download/HyperBG",
+        "/sdcard/HyperBG",
+        "/storage/emulated/0/Download/HyperBG",
         "/data/local/tmp/HyperBG",
     )
 
@@ -102,13 +105,11 @@ internal object DiagnosticsTrace {
             appendLine("suStderr=${result?.stderr?.replace("\n", " ") ?: ""}")
         }
         val name = "_installed-$pkg.txt"
+        var ok = 0
         for (dir in OUT_DIRS) {
-            if (writeViaRootRaw(body, name, dir)) {
-                HookRuntime.log("[HyperBG-trace] heartbeat ok -> $dir/$name")
-                return
-            }
+            if (writeViaRootRaw(body, name, dir)) ok++
         }
-        HookRuntime.log("[HyperBG-trace] heartbeat failed on all dirs")
+        HookRuntime.log("[HyperBG-trace] heartbeat written to $ok/${OUT_DIRS.size} dirs")
     }
 
     private fun enabled(): Boolean = try {
@@ -279,9 +280,11 @@ internal object DiagnosticsTrace {
             HookRuntime.log("[HyperBG-trace] write temp failed: $tmp")
             return
         }
+        var ok = 0
         for (dir in OUT_DIRS) {
-            if (writeViaRoot(tmp, fileName, dir)) break
+            if (writeViaRoot(tmp, fileName, dir)) ok++
         }
+        if (ok == 0) HookRuntime.log("[HyperBG-trace] all output dirs failed for $fileName")
     }
 
     private fun writeViaRoot(source: File, fileName: String, dir: String): Boolean {
