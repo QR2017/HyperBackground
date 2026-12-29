@@ -91,6 +91,15 @@ private class AlphaForegroundDrawable(
 }
 
 object BackgroundApplier {
+    // ---- 诊断计数（供 DiagnosticsTrace 读取，回答「代码到底跑到没有」）----
+    @Volatile private var cardAdaptCount = 0
+    @Volatile private var surfaceClearCount = 0
+    @Volatile private var lastSkipReason = ""
+
+    /** 一行文本，写进 trace 头部。 */
+    fun debugStats(): String =
+        "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount skip=$lastSkipReason"
+
     // Namespace Xposed additional fields with the stable application id so sessions cannot
     // collide with another module using similar field names inside the hooked process.
     private val FIELD_PREFIX = BuildConfig.APPLICATION_ID + ".hook."
@@ -1500,6 +1509,7 @@ object BackgroundApplier {
             if (!clearedViews.contains(view)) {
                 clearedViews.add(view)
                 originalBackgrounds.add(view.background)
+                surfaceClearCount++
             }
             if (view.background != null) view.background = null
         }
@@ -1593,7 +1603,9 @@ object BackgroundApplier {
                     clearPageSurfaces(activity, observed, observed, 0)
                 }
                 if (!cardsOnly && transparentTopBar) clearActionBarSurfaces(activity, observed, 0)
-                if (now > rescanDeadline) removeLayoutRescan()
+                // 设置页常驻重扫：列表项与二级页内容常在 2.5 秒之后才 inflate，
+                // 只在窗口期内扫的话，后来出现的行永远处理不到——diag9~diag12 就栽在这里。
+                if (!settings && now > rescanDeadline) removeLayoutRescan()
             }
             layoutListener = listener
             observer.addOnGlobalLayoutListener(listener)
@@ -1806,28 +1818,34 @@ object BackgroundApplier {
             val fg = view.foreground ?: return
             if (!isLightMode(activity)) return
             try {
-                // 已经包过：只校正 alpha 就返回。
-                // 注意必须放在 CardStateDrawable 判断之前——包裹后 foreground 的类型已经变了，
-                // 若先按类型判断会直接 return，永远走不到这里。
+                // 上一版遗留的包裹层：遇到就还原成原 drawable 再继续摘除，
+                // 避免叠加两层包装（也可能来自同进程里被其它路径包过）。
                 val wrapped = fg as? AlphaForegroundDrawable
                 if (wrapped != null) {
-                    if (wrapped.layerAlpha != SETTINGS_CARD_LAYER_ALPHA) {
-                        wrapped.layerAlpha = SETTINGS_CARD_LAYER_ALPHA
-                    }
+                    view.setAdditionalInstanceField(SETTINGS_CARD_ORIGINAL, wrapped.inner)
+                    if (!cardSurfaces.contains(view)) cardSurfaces.add(view)
+                    view.foreground = null
+                    cardAdaptCount++
                     return
                 }
                 if (!fg.javaClass.name.contains("CardStateDrawable")) return
-                // 用「离屏图层 alpha」整体压低：与 drawable 自己怎么实现无关，
-                // 自绘的 CardStateDrawable 也一定能透。
-                // RecyclerView 复用会换掉 fg 实例，所以按实例身份判重、每次重扫补包裹。
-                val layer = AlphaForegroundDrawable(fg, SETTINGS_CARD_LAYER_ALPHA)
-                layer.setBounds(fg.bounds)
-                layer.setState(fg.state)
+                // diag13：直接把卡片底板摘掉，不再尝试「把它变淡」。
+                //
+                // 前四版失败的原因值得记下来：
+                //  · setAlpha —— MIUIX 自绘 drawable 不实现，空转；
+                //  · PorterDuffColorFilter(SRC_ATOP) —— 公式是「结果 alpha = 目标 alpha」，
+                //    卡片本来 255，叠再浅的白也还是 255；
+                //  · saveLayerAlpha 包裹 —— 理论有效，但只包到窗口期内已 inflate 的项，
+                //    列表项后来才建出来，压根没轮到。
+                //
+                // 摘掉 foreground 后这层无论内部怎么混合都不再绘制，白必然消失。
+                // 代价：按下态高亮一起没了；文字颜色由 TextColorOverride 负责，不受影响。
                 if (!cardSurfaces.contains(view)) {
                     view.setAdditionalInstanceField(SETTINGS_CARD_ORIGINAL, fg)
                     cardSurfaces.add(view)
                 }
-                view.foreground = layer
+                view.foreground = null
+                cardAdaptCount++
             } catch (_: Throwable) {
             }
         }

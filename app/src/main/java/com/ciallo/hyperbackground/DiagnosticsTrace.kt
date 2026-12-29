@@ -170,6 +170,9 @@ internal object DiagnosticsTrace {
         lines.add("screen=${activity.resources.displayMetrics.widthPixels}x" +
             "${activity.resources.displayMetrics.heightPixels} density=${activity.resources.displayMetrics.density}")
         lines.add("windowBackground=${describe(window.decorView.background)}")
+        // 代码到底跑到没有：前几版一直在猜「改了但没生效」还是「压根没跑到」，
+        // 这行把累加计数直接写进 trace，一看就知道。
+        lines.add("debugStats=${BackgroundApplier.debugStats()}")
         lines.add("decor=${describeView(decor, 0, "0")}")
         lines.add("")
         walk(decor, lines, 0, "0")
