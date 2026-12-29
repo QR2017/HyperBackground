@@ -1,5 +1,14 @@
 # 版本说明
 
+## 1.4.7-diag25
+
+### 诊断（本版不改行为，只加取证）
+
+- **确认二级页到底有没有挂上背景层**。diag24 日志显示：应用设置 / 隐私安全 / 系统个性化这些页**整页仍是原始画面**，而层栈里从 `DecorView` 到 `recycler_view` 一路 `bg=null`，看不到 `BackgroundMediaView`。但 release 开了 R8（`isMinifyEnabled = true`），我们的类名会被混淆成两字母（日志里确实出现过 `hf`/`gf`/`ff`），**所以"看不到这个名字"不能当成"没挂上"**。
+- 新增 `layerState=` 诊断行：直接按 Xposed 实例字段取各通道（home / global / device）的 session，报 `host=<父容器类名> idx=<层级位置> vis=<可见性> w x h alpha=<透明度> ready=<已就绪> rendered=<已出首帧> failed=<加载失败>`，末尾再带 `skip=<被跳过的 Activity>`。
+- 层栈里模块自己的背景层会标 **`*MEDIA*`** 前缀（按实例比对，不依赖类名），一眼就能看出它在不在、在第几层、是否被兄弟层盖住。
+- `lastSkipReason` 之前声明了但从未赋值（永远输出 `skip=`），本版在 `applyGlobal` 里真正记录下来。
+
 ## 1.4.7-diag24
 
 ### 修复

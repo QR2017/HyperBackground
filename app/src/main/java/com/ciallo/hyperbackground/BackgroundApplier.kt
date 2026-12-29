@@ -224,11 +224,58 @@ object BackgroundApplier {
     fun applyGlobal(activity: Activity?) {
         if (activity == null) return
         if (shouldSkipGlobal(activity)) {
+            lastSkipReason = activity.javaClass.name.substringAfterLast('.')
             diagnostic(activity, "skip " + activity.javaClass.name)
             removeGlobal(activity)
             return
         }
+        lastSkipReason = ""
         applyLayer(activity, BackgroundContract.GLOBAL, GLOBAL_SESSION, false)
+    }
+
+    /**
+     * 诊断用（只读）：当前 Activity 各背景通道到底挂上了没有。
+     *
+     * 为什么要这个：release 开了 R8，我们的类名会被改成两字母（日志里出现过 hf/gf/ff），
+     * 所以「层栈里看不到 BackgroundMediaView」不能当成「没挂上」。
+     * 这里直接按 Xposed 实例字段取 session，报父容器、可见性、alpha、是否就绪。
+     */
+    fun describeLayer(activity: Activity?): String {
+        if (activity == null) return "no-activity"
+        val sb = StringBuilder()
+        val slots = arrayOf(
+            "home" to HOME_SESSION,
+            "global" to GLOBAL_SESSION,
+            "device" to DEVICE_SESSION,
+        )
+        for ((name, key) in slots) {
+            val session = activity.getAdditionalInstanceField(key) as? LayerSession ?: continue
+            val media = session.media
+            val host = media.parent as? ViewGroup
+            sb.append(name).append('{')
+                .append("host=").append(host?.javaClass?.name?.substringAfterLast('.') ?: "none")
+                .append(" idx=").append(if (host == null) -1 else host.indexOfChild(media))
+                .append(" vis=").append(media.visibility)
+                .append(" w=").append(media.width).append('x').append(media.height)
+                .append(" alpha=").append(String.format("%.2f", media.alpha))
+                .append(" ready=").append(media.isReady)
+                .append(" rendered=").append(media.hasRenderedFrame)
+                .append(" failed=").append(media.loadFailed)
+                .append("} ")
+        }
+        if (sb.isEmpty()) sb.append("no-session ")
+        sb.append("skip=").append(if (lastSkipReason.isEmpty()) "-" else lastSkipReason)
+        return sb.toString()
+    }
+
+    /** 诊断用：当前 Activity 的背景层实例（用来在层栈里认人，不依赖 class 名）。 */
+    fun mediaView(activity: Activity?): View? {
+        if (activity == null) return null
+        for (key in arrayOf(GLOBAL_SESSION, HOME_SESSION, DEVICE_SESSION)) {
+            val session = activity.getAdditionalInstanceField(key) as? LayerSession ?: continue
+            return session.media
+        }
+        return null
     }
 
     /** True when this Activity is actually rendered by the generic/global background channel. */

@@ -285,6 +285,9 @@ internal object DiagnosticsTrace {
         // 代码到底跑到没有：前几版一直在猜「改了但没生效」还是「压根没跑到」，
         // 这行把累加计数直接写进 trace，一看就知道。
         lines.add("debugStats=${BackgroundApplier.debugStats()}")
+        // 背景通道到底挂上了没有：release 开了 R8，类名被改成两字母，
+        // 所以在层栈里“看不到 BackgroundMediaView”不能当成“没挂上”。
+        lines.add("layerState=${BackgroundApplier.describeLayer(activity)}")
         lines.add("decor=${describeView(decor, 0, "0")}")
         lines.add("")
         // 不再整棵树全量 dump：前十几版证明白不在任何 View 的 bg/fg 上，
@@ -333,7 +336,7 @@ internal object DiagnosticsTrace {
      * 于是日志里每一行都是 `#FFFFFFFF`，反而看不出真凶。按绘制顺序打印层栈后，
      * **最后一个带不透明背景的层** 就是元凶。此函数只读，不改任何控件状态。
      */
-    private fun stackAt(root: View, x: Int, y: Int): List<String> {
+    private fun stackAt(root: View, x: Int, y: Int, media: View? = null): List<String> {
         val out = ArrayList<String>(24)
         val loc = IntArray(2)
         fun walk(view: View, depth: Int) {
@@ -346,7 +349,8 @@ internal object DiagnosticsTrace {
             val name = idName(view)
             val cls = view.javaClass.name.substringAfterLast('.')
             out.add(
-                "$cls${if (name.isEmpty()) "" else "#$name"} " +
+                (if (view === media) "*MEDIA* " else "") +
+                    "$cls${if (name.isEmpty()) "" else "#$name"} " +
                     "[${left},${top} ${view.width}x${view.height}] " +
                     "a=${String.format("%.2f", view.alpha)} " +
                     "z=${String.format("%.1f", view.elevation + view.translationZ)} " +
@@ -429,7 +433,8 @@ internal object DiagnosticsTrace {
                     for (p in stackPoints) {
                         sb.appendLine("STACK @[${p.x},${p.y}] ${p.label}")
                         stacks.appendLine("STACK @[${p.x},${p.y}]")
-                        for (line in stackAt(decor, p.x, p.y)) {
+                        val media = BackgroundApplier.mediaView(activity)
+                        for (line in stackAt(decor, p.x, p.y, media)) {
                             sb.appendLine("  | $line")
                             stacks.appendLine("  | $line")
                         }
