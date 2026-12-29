@@ -364,6 +364,7 @@ internal object DiagnosticsTrace {
                     )
                     var white = 0
                     val compact = StringBuilder()
+                    val whites = StringBuilder()
                     for (p in points) {
                         if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) continue
                         val c = bmp.getPixel(p.x, p.y)
@@ -375,6 +376,8 @@ internal object DiagnosticsTrace {
                         if (isWhite) white++
                         val hex = String.format("#%08X", c)
                         sb.appendLine("px [${p.x},${p.y}] $hex white=$isWhite ${p.label}")
+                        // 白点单独成行：用户看到哪儿白，日志就直接点名那一层，不用去 92 行里找。
+                        if (isWhite) whites.appendLine("WHITE $hex @[${p.x},${p.y}] ${p.label}")
                         // 紧凑版只留「文字描述里没有尺寸信息」的纯颜色行，且只取每层第一处
                         if (p.label.isNotEmpty()) compact.appendLine("$hex ${p.label}")
                     }
@@ -387,7 +390,9 @@ internal object DiagnosticsTrace {
                             appendCompact(
                                 ctx,
                                 "pxWhiteCount=$white/${points.size}\n" +
-                                    compact.toString().lines().distinct().take(20).joinToString("\n"),
+                                    (if (whites.isEmpty()) "(无白点)\n" else
+                                        whites.toString().lines().distinct().take(24)
+                                            .joinToString("\n") + "\n"),
                             )
                         }
                     }

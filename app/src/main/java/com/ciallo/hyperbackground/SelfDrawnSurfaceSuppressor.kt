@@ -57,7 +57,8 @@ internal object SelfDrawnSurfaceSuppressor {
         if (root == null) return 0
         var added = 0
         fun walk(view: View, depth: Int) {
-            if (depth > 14) return
+            // 二级页（SubSettings / WifiSettings）的层级比首页深，14 层会漏登记，放到 24 层。
+            if (depth > 24) return
             if (isTarget(activity, view) && register(view)) added++
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
@@ -72,9 +73,11 @@ internal object SelfDrawnSurfaceSuppressor {
         // 模块自己的背景层绝不能关：它就是背景图本体。
         val cls = view.javaClass.name
         if (cls.contains("BackgroundMediaView") || cls.contains("SettingsBackgroundView")) return false
-        if (cls.endsWith("RecyclerView")) return true
+        // 二级页的列表类名不一定是 *RecyclerView 结尾（MIUIX 会包一层），改成包含判断。
+        if (cls.contains("RecyclerView")) return true
         val id = resourceEntryName(activity, view)
-        return id.isNotEmpty() && TARGET_IDS.contains(id)
+        if (id.isEmpty()) return false
+        return TARGET_IDS.contains(id) || id.contains("recycler") || id.contains("list_container")
     }
 
     private fun register(view: View): Boolean {

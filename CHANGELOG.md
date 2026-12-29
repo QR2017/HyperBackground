@@ -2,6 +2,13 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
+## 1.4.7-diag22
+
+### 修复
+
+- **二级页仍然发白**：diag21 的列表自绘抑制只覆盖了两件事——类名以 `RecyclerView` 结尾、id 命中四个固定名字。二级页（`SubSettings` / `WifiSettings`）的列表类名常被 MIUIX 包一层，id 也不是那四个，于是没被登记。本版改用包含判断（类名含 `RecyclerView`；id 含 `recycler` / `list_container`），并把遍历深度从 14 层放宽到 24 层（二级页层级更深）。
+- **精简日志改成只列白点**：`pxWhiteCount` 后面直接跟 `WHITE #颜色 @[x,y] 类名#id [w x h] a=…`，一行一个白点，无白点时写「(无白点)」。不再把 92 个采样点按去重截断前 20 行——那样白点常常正好落在被截掉的部分。
+
 ## 1.4.7-diag21
 
 ### 修复
