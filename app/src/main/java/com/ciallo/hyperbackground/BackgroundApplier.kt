@@ -95,10 +95,12 @@ object BackgroundApplier {
     @Volatile private var cardAdaptCount = 0
     @Volatile private var surfaceClearCount = 0
     @Volatile private var lastSkipReason = ""
+    @Volatile private var decorationStripCount = 0
 
     /** 一行文本，写进 trace 头部。 */
     fun debugStats(): String =
-        "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount skip=$lastSkipReason"
+        "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount " +
+            "strippedDecorations=$decorationStripCount skip=$lastSkipReason"
 
     // Namespace Xposed additional fields with the stable application id so sessions cannot
     // collide with another module using similar field names inside the hooked process.
@@ -1563,10 +1565,47 @@ object BackgroundApplier {
 
         private fun adaptSettingsCardsOnly(activity: Activity, view: View) {
             adaptSettingsCardSurface(activity, view)
+            if (isLightMode(activity)) stripItemDecorations(view)
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) {
                     adaptSettingsCardsOnly(activity, view.getChildAt(i))
                 }
+            }
+        }
+
+        /**
+         * 剥掉 RecyclerView 的 ItemDecoration。
+         *
+         * diag16 的像素取证结论：账号行（第 0 项）能透出背景图，从第 1 项起整片纯白，
+         * 且分界线正好落在列表项边界上。而树里每一项 bg=#00000000、foreground 已摘空，
+         * RecyclerView 自身 background 也是 null —— 纯 androidx RecyclerView 只会画
+         * 「背景 / 子 View / ItemDecoration」三样，前两样都已排除，白只能来自 ItemDecoration。
+         *
+         * MIUIX 用装饰器在 onDraw 里给列表铺整块白色圆角卡片，所以它的白在视图树上
+         * 完全不可见，改 bg/fg/alpha 全部无效——这是前六版一直打不中的原因。
+         *
+         * 剥掉之后行间距由布局自身的 margin 维持（实测项间有 36px 间隔），不会挤在一起。
+         * 用它自己的公开字段拿走列表，不调用 removeItemDecoration（没有公开的枚举接口）。
+         */
+        private fun stripItemDecorations(view: View) {
+            var cls: Class<*>? = view.javaClass
+            while (cls != null) {
+                if (cls.name.endsWith("RecyclerView")) {
+                    try {
+                        val field = cls.getDeclaredField("mItemDecorations")
+                        field.isAccessible = true
+                        val list = field.get(view) as? MutableList<*>
+                        if (list != null && list.isNotEmpty()) {
+                            decorationStripCount += list.size
+                            list.clear()
+                            // 装饰被清掉后需要重新布局，否则旧的脏区会留在屏幕上。
+                            view.invalidate()
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    return
+                }
+                cls = cls.superclass
             }
         }
 
