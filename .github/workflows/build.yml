@@ -144,7 +144,7 @@ jobs:
             fi
             echo "## 构建链"
             echo
-            echo "- main：目录源码 → Java 17 → Android SDK 37 / Build Tools 36.0.0 → Gradle Release → Secrets 注入 PKCS12 私有签名 → 版本与证书校验 → Actions Artifact → GitHub Release。"
+            echo "- main：目录源码 → Java 17 → Android SDK 37 / Build Tools 36.0.0 → Gradle Release → 仓库内固定 PKCS12 签名（signing/hyperbackground-release.p12） → 版本与证书校验 → Actions Artifact → GitHub Release。"
             echo "- source-archives：历史源码 ZIP 独立分支，构建链按版本号选择最高归档；1.3.6 本次从 main 目录源码构建。"
             echo
             echo "## 构建信息"
