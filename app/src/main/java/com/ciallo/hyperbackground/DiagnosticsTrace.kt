@@ -448,7 +448,9 @@ internal object DiagnosticsTrace {
                         runCatching {
                             appendCompact(
                                 ctx,
-                                "pxWhiteCount=$white/${points.size}\nwindowBg=${describe(decor.background)}\n" +
+                                "pxWhiteCount=$white/${points.size}\n" +
+                                    "layerState=" + BackgroundApplier.describeLayer(activity) + "\n" +
+                                    "windowBg=${describe(decor.background)}\n" +
                                     (if (whites.isEmpty()) "(无白点)\n" else
                                         whites.toString().lines().distinct().take(24)
                                             .joinToString("\n") + "\n") +

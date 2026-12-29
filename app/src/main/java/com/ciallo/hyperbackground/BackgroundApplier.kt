@@ -261,7 +261,27 @@ object BackgroundApplier {
                 .append(" ready=").append(media.isReady)
                 .append(" rendered=").append(media.hasRenderedFrame)
                 .append(" failed=").append(media.loadFailed)
-                .append("} ")
+                .append(" kids=").append(media.childCount)
+            // 关键：层挂上了但看不见，最常见的两种原因是「子 View 没有 drawable」
+            // 和「子 View 被算出零/越界的显示区域」。这里把每个子 View 的
+            // 类名、是否有 drawable、实际尺寸、alpha 全列出来，一次就能分辨。
+            for (i in 0 until media.childCount) {
+                val kid = media.getChildAt(i)
+                sb.append(" kid").append(i).append('=')
+                    .append(kid.javaClass.name.substringAfterLast('.'))
+                    .append(":").append(kid.width).append('x').append(kid.height)
+                    .append(":a=").append(String.format("%.2f", kid.alpha))
+                    .append(":vis=").append(kid.visibility)
+                if (kid is android.widget.ImageView) {
+                    sb.append(":drawable=").append(kid.drawable != null)
+                    val d = kid.drawable
+                    if (d != null) {
+                        sb.append(":db=").append(d.bounds.width()).append('x')
+                            .append(d.bounds.height())
+                    }
+                }
+            }
+            sb.append("} ")
         }
         if (sb.isEmpty()) sb.append("no-session ")
         sb.append("skip=").append(if (lastSkipReason.isEmpty()) "-" else lastSkipReason)
