@@ -30,17 +30,21 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 校验源码与私钥隔离
+      - name: 校验源码与签名库
         shell: bash
         run: |
           test -f app/src/main/AndroidManifest.xml
           test -f app/build.gradle.kts
           test -f build.sh
-          if find . -type f \( -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' \) -print -quit | grep -q .; then
-            echo '仓库中禁止包含签名密钥文件。'
-            exit 1
+          # 本 fork 的签名库随仓库走（与 game 仓库同一套取舍，理由见 app/build.gradle.kts 注释）。
+          # 只允许 signing/ 下这一份，其它位置的密钥文件一律拒绝。
+          test -f signing/hyperbackground-release.p12 || {
+            echo '::error::缺少 signing/hyperbackground-release.p12'; exit 1; }
+          if find . -type f \( -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' \) \
+              -not -path './signing/*' -print -quit | grep -q .; then
+            echo '::error::signing/ 之外出现签名密钥文件'; exit 1
           fi
-          echo '目录源码结构与私钥隔离检查通过。'
+          echo '源码结构检查通过，签名库位于 signing/hyperbackground-release.p12'
 
       - name: 配置 Java 17
         uses: actions/setup-java@v5
@@ -56,45 +60,10 @@ jobs:
             "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37' 'build-tools;36.0.0'
           fi
 
-      - name: 恢复私有 PKCS12 签名
-        id: signing
-        shell: bash
-        env:
-          HYPERBG_KEYSTORE_BASE64: ${{ secrets.HYPERBG_KEYSTORE_BASE64 }}
-          HYPERBG_KEYSTORE_PASSWORD: ${{ secrets.HYPERBG_KEYSTORE_PASSWORD }}
-          HYPERBG_KEY_ALIAS: ${{ secrets.HYPERBG_KEY_ALIAS }}
-        run: |
-          DIAG="$RUNNER_TEMP/sign-diag.txt"
-          echo "base64_len=${#HYPERBG_KEYSTORE_BASE64}" | tee "$DIAG"
-          echo "password_len=${#HYPERBG_KEYSTORE_PASSWORD}" | tee -a "$DIAG"
-          echo "alias=${HYPERBG_KEY_ALIAS}" | tee -a "$DIAG"
-          if [ -z "$HYPERBG_KEYSTORE_BASE64" ] || [ -z "$HYPERBG_KEYSTORE_PASSWORD" ] || [ -z "$HYPERBG_KEY_ALIAS" ]; then
-            echo "::warning::私有签名 secrets 未配置，本次回退为 Gradle debug 签名（仅供自用诊断，不能用于分发）"
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "path=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          SIGNING_DIR="$RUNNER_TEMP/hyperbackground-signing"
-          mkdir -p "$SIGNING_DIR"
-          KEYSTORE="$SIGNING_DIR/hyperbackground-release.p12"
-          printf '%s' "$HYPERBG_KEYSTORE_BASE64" | tr -d ' \t\r\n"\'' | base64 --decode > "$KEYSTORE" || {
-            echo "::error::base64 解码失败：HYPERBG_KEYSTORE_BASE64 可能被截断或含非法字符"; exit 1; }
-          chmod 600 "$KEYSTORE"
-          echo "p12_bytes=$(stat -c%s "$KEYSTORE")"
-          keytool -list -storetype PKCS12 -keystore "$KEYSTORE" -storepass:env HYPERBG_KEYSTORE_PASSWORD -alias "$HYPERBG_KEY_ALIAS" || {
-            echo "::error::keytool 打不开密钥库：密码或别名不匹配，或 p12 内容不完整"; exit 1; }
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "path=$KEYSTORE" >> "$GITHUB_OUTPUT"
-
       - name: 构建 Release APK
         shell: bash
         env:
           JAVA_RUNTIME: ${{ env.JAVA_HOME }}
-          HYPERBG_KEYSTORE_PATH: ${{ steps.signing.outputs.path }}
-          HYPERBG_KEYSTORE_PASSWORD: ${{ secrets.HYPERBG_KEYSTORE_PASSWORD }}
-          HYPERBG_KEY_ALIAS: ${{ secrets.HYPERBG_KEY_ALIAS }}
-          HYPERBG_KEY_PASSWORD: ${{ secrets.HYPERBG_KEY_PASSWORD }}
-          HYPERBG_DIAG_DEBUG_SIGN: ${{ steps.signing.outputs.ready == 'true' && '0' || '1' }}
         run: |
           chmod +x build.sh
           ./build.sh
@@ -114,10 +83,9 @@ jobs:
           test -n "$VERSION_CODE"
           RAW="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
           ACTUAL="$(printf '%s' "$RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')"
-          if [ "${{ steps.signing.outputs.ready }}" = "true" ]; then
-            test "$ACTUAL" = "$EXPECTED"
-          else
-            echo "::warning::本次为 debug 签名包，跳过证书指纹校验（cert=$ACTUAL）"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::签名证书不匹配：期望 $EXPECTED，实际 $ACTUAL"
+            exit 1
           fi
           TARGET="HyperBackground-v$VERSION.apk"
           cp "$APK" "$TARGET"
@@ -232,11 +200,8 @@ jobs:
             echo "run_id=$GITHUB_RUN_ID"
             echo "sha=$GITHUB_SHA"
             echo "job_status=${{ job.status }}"
-            echo "signing_step=${{ steps.signing.outcome }}"
             echo "build_step=${{ steps.build_step.outcome }}"
             echo "package_step=${{ steps.package.outcome }}"
-            echo '--- sign-diag ---'
-            cat "$RUNNER_TEMP/sign-diag.txt" 2>/dev/null || echo '(no diag file)'
             echo '--- apksigner/keytool presence ---'
             which keytool || true
             keytool -help >/dev/null 2>&1 && echo 'keytool ok' || echo 'keytool missing'
