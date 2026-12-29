@@ -1,4 +1,5 @@
 name: 构建并发布 LSPosed 模块
+# fork: guarded build
 
 on:
   push:
