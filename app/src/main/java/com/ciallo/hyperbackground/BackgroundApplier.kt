@@ -278,6 +278,11 @@ object BackgroundApplier {
                     if (d != null) {
                         sb.append(":db=").append(d.bounds.width()).append('x')
                             .append(d.bounds.height())
+                        // 背景图自己到底是什么颜色：有了它就能算
+                        // 「alpha × 图色 + (1-alpha) × 窗口底色」应该等于多少，
+                        // 再与真实像素比 —— 数字就能回答「背景图到底画没画」，
+                        // 不用再靠“我看不到”这种无法验证的描述反复试。
+                        sb.append(":src=").append(sampleDrawableCenter(d))
                     }
                 }
             }
@@ -286,6 +291,73 @@ object BackgroundApplier {
         if (sb.isEmpty()) sb.append("no-session ")
         sb.append("skip=").append(if (lastSkipReason.isEmpty()) "-" else lastSkipReason)
         return sb.toString()
+    }
+
+    /** 诊断用（只读）：把一个 drawable 画进 64x64 位图，取中心像素，用于推算合成色。 */
+    private fun sampleDrawableCenter(drawable: Drawable): String {
+        return try {
+            val copy = (drawable.constantState ?: return "no-state").newDrawable().mutate()
+            val size = 64
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            copy.setBounds(0, 0, size, size)
+            copy.draw(Canvas(bmp))
+            val c = bmp.getPixel(size / 2, size / 2)
+            bmp.recycle()
+            String.format("#%08X", c)
+        } catch (e: Throwable) {
+            "err:" + e.javaClass.simpleName
+        }
+    }
+
+    /**
+     * 诊断用（只读）：算出「背景图若真画上去了，屏幕应该是多少」。——
+     * 这是本轮最关键的一步：前十几版都卡在「我看看日志 / 你说看不到」，
+     * 两边都无法验证背景图到底绘没有绘。
+     * 把「图色 × alpha + 窗口底色 × (1-alpha)」算出来，再和 PixelCopy 的真实像素比：
+     *  · 算出来接近真像素 → **背景图已经画上去了**，用户看到的就是 60% 混合后的样子，
+     *    接下来的方向就不是“修不显示”而是“提高不透明度/换图”；
+     *  · 算出来明显偏暗/偏色，真像素偏白 → 背景层被压在某个不透明层下面，继续找层次；
+     *  · 算不出来（src=no-session/no-drawable）→ 图根本没加载。
+     */
+    fun compositeExpectation(activity: Activity?, windowColor: Int): String {
+        if (activity == null) return "no-activity"
+        for (key in arrayOf(GLOBAL_SESSION, HOME_SESSION, DEVICE_SESSION)) {
+            val session = activity.getAdditionalInstanceField(key) as? LayerSession ?: continue
+            val media = session.media
+            val img = (0 until media.childCount)
+                .map { media.getChildAt(it) }
+                .filterIsInstance<android.widget.ImageView>()
+                .firstOrNull() ?: return "no-imageview"
+            val d = img.drawable ?: return "no-drawable"
+            val src = sampleDrawableColorInt(d) ?: return "no-sample"
+            val a = media.alpha * (Color.alpha(src) / 255f)
+            fun blend(s: Int, w: Int) = (s * a + w * (1 - a)).toInt().coerceIn(0, 255)
+            val out = Color.argb(
+                255,
+                blend(Color.red(src), Color.red(windowColor)),
+                blend(Color.green(src), Color.green(windowColor)),
+                blend(Color.blue(src), Color.blue(windowColor)),
+            )
+            return String.format(
+                "src=#%08X a=%.2f win=#%08X expect=#%08X",
+                src, a, windowColor, out,
+            )
+        }
+        return "no-session"
+    }
+
+    /** 诊断用（只读）：把一个 drawable 画进 64x64 位图，取中心像素。 */
+    private fun sampleDrawableColorInt(drawable: Drawable): Int? = try {
+        val copy = (drawable.constantState ?: return null).newDrawable().mutate()
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        copy.setBounds(0, 0, size, size)
+        copy.draw(Canvas(bmp))
+        val c = bmp.getPixel(size / 2, size / 2)
+        bmp.recycle()
+        if (Color.alpha(c) == 0) null else c
+    } catch (_: Throwable) {
+        null
     }
 
     /** 诊断用：当前 Activity 的背景层实例（用来在层栈里认人，不依赖 class 名）。 */

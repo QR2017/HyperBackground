@@ -96,8 +96,8 @@ internal object DiagnosticsTrace {
 
     private const val MAX_DEPTH = 40
 
-    /** 同一个 Activity 最多记录几轮（换页会消耗一轮）。 */
-    private const val MAX_ROUNDS_PER_ACTIVITY = 12
+    /** 同一个页面（内容签名）最多记几次，避免滚动/动态文案把日志刷爆。 */
+    private const val MAX_ROUNDS_PER_SIGNATURE = 2
 
     private var installed = false
 
@@ -112,8 +112,16 @@ internal object DiagnosticsTrace {
      */
     private val lastSignature = WeakHashMap<Activity, String>()
 
-    /** 每个 Activity 最多记几轮，防止滚动/动态文案把日志刷爆。 */
-    private val dumpRounds = HashMap<String, Int>()
+    /**
+     * 每个「页面」最多记几轮。
+     *
+     * 原按 Activity 类名计数（上限 12），但设置类 app 的所有二级页共用同一个
+     * `SubSettings` 类，四次换页就把额度用光，**后面的页面一律不再记录** ——
+     * 这就是最近两份日志里全是设置首页、找不到应用设置/隐私安全证据的原因：
+     * 不是它们没问题，是它们没被写进文件。
+     * 现在按「内容签名」计数，一页一额度，翻多少页都不会互相挤掉。
+     */
+    private val dumpedRounds = WeakHashMap<Activity, HashMap<String, Int>>()
 
     /** 页面内容变化检测的节流时间。 */
     private var lastWatchAt = 0L
@@ -186,10 +194,12 @@ internal object DiagnosticsTrace {
         val sig = quickSignature(activity)
         if (lastSignature[activity] == sig) return
         if (isFinishing(activity)) return
-        val key = activity.javaClass.name
-        val rounds = dumpRounds[key] ?: 0
-        if (rounds >= MAX_ROUNDS_PER_ACTIVITY) return
-        dumpRounds[key] = rounds + 1
+        val perActivity = dumpedRounds.getOrPut(activity) { HashMap() }
+        val rounds = perActivity[sig] ?: 0
+        if (rounds >= MAX_ROUNDS_PER_SIGNATURE) return
+        perActivity[sig] = rounds + 1
+        // 同一个 Activity 里翻过很多页时别把表撑爆（40 页足够覆盖一次排查）。
+        if (perActivity.size > 40) perActivity.clear()
         lastSignature[activity] = sig
         watchContentChange(activity)
         val packageName = activity.packageName
@@ -372,6 +382,13 @@ internal object DiagnosticsTrace {
      * 却仍然是白的——那白一定来自「它后面」的合成结果，光看树永远看不出来。
      * 这里直接读屏幕像素，白色区域一次点名，不用再猜。
      */
+    /** 窗口底层颜色（取不到就当白色）。用于算「背景图应该混出什么颜色」。 */
+    private fun windowColorOf(decor: View): Int {
+        val bg = decor.background
+        if (bg is ColorDrawable) return bg.color
+        return Color.WHITE
+    }
+
     private fun dumpPixels(
         activity: Activity,
         packageName: String,
@@ -449,7 +466,11 @@ internal object DiagnosticsTrace {
                             appendCompact(
                                 ctx,
                                 "pxWhiteCount=$white/${points.size}\n" +
+                                    // 精简日志里必须有页名：最近两份回传全是设置首页，
+                                    // 缺这一行时我只能靠层栈形状猜，猜错过一次。
+                                    "activity=" + activityName.substringAfterLast('.') + "\n" +
                                     "layerState=" + BackgroundApplier.describeLayer(activity) + "\n" +
+                                    "comp=" + BackgroundApplier.compositeExpectation(activity, windowColorOf(decor)) + "\n" +
                                     "windowBg=${describe(decor.background)}\n" +
                                     (if (whites.isEmpty()) "(无白点)\n" else
                                         whites.toString().lines().distinct().take(24)
