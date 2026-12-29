@@ -80,12 +80,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: 构建 Release APK
+        id: build_step
         shell: bash
         env:
           JAVA_RUNTIME: ${{ env.JAVA_HOME }}
         run: |
           chmod +x build.sh
-          ./build.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+          exit "${PIPESTATUS[0]}"
 
       - name: 校验版本与私有签名
         id: package
@@ -224,6 +226,12 @@ jobs:
             echo '--- apksigner/keytool presence ---'
             which keytool || true
             keytool -help >/dev/null 2>&1 && echo 'keytool ok' || echo 'keytool missing'
+            echo '--- build.log tail (§ 只看最后 120 行) ---'
+            if [[ -f "$RUNNER_TEMP/build.log" ]]; then
+              tail -n 120 "$RUNNER_TEMP/build.log"
+            else
+              echo '(no build.log)'
+            fi
           } > "$RUNNER_TEMP/ci-status.txt"
           cat "$RUNNER_TEMP/ci-status.txt"
           WORK="$RUNNER_TEMP/status-repo"

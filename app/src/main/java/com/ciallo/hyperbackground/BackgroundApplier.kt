@@ -53,6 +53,7 @@ private class AlphaForegroundDrawable(
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.width() <= 0 || b.height() <= 0) return
+        @Suppress("DEPRECATION")
         val checkpoint = canvas.saveLayerAlpha(
             b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), layerAlpha,
         )
@@ -86,11 +87,6 @@ private class AlphaForegroundDrawable(
 
     override fun jumpToCurrentState() {
         inner.jumpToCurrentState()
-    }
-
-    override fun setCallback(cb: Drawable.Callback?) {
-        super.setCallback(cb)
-        inner.callback = cb
     }
 }
 
