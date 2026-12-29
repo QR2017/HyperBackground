@@ -68,9 +68,27 @@ internal object DiagnosticsTrace {
      * 所以「一个文件装所有 app」在无 root 前提下做不到。改为一个 app 一个文件，
      * 设置相关页面通常只会产出 1~2 个文件，且每个都完整。
      */
+    /**
+     * 当前进程名（去掉包名前缀后的部分）。
+     *
+     * diag31：这是连续十几版都在读「错的文件」的真凶。
+     * `com.android.settings` 是**多进程**应用（首页与部分二级页跑在不同进程），
+     * 而日志文件名之前只用包名 ⇒ 两个进程都写同一个文件，
+     * 各自持有**独立内存缓冲并整份重写**，于是总有一个进程的记录被另一个整个抹掉。
+     * 表现就是：我看到的永远是「最后写盘那个进程」的页面，其余全丢。
+     * 一次排查本该看到多个进程，却永远只有一份——那不是页面没打开，是我把它覆盖了。
+     */
+    private fun processTag(): String {
+        val raw = runCatching { android.app.Application.getProcessName() }.getOrNull()
+            ?: return "main"
+        val short = raw.substringAfterLast(':')
+        if (short.isEmpty() || short == raw) return "main"
+        return short.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
+    }
+
     private fun logFile(): String {
         val pkg = runCatching { HookRuntime.targetPackage }.getOrNull() ?: "unknown"
-        return "HyperBG-log-${BuildConfig.VERSION_NAME}-$pkg.txt"
+        return "HyperBG-log-${BuildConfig.VERSION_NAME}-$pkg-${processTag()}.txt"
     }
 
     /**
@@ -82,7 +100,7 @@ internal object DiagnosticsTrace {
      */
     private fun compactFile(): String {
         val pkg = runCatching { HookRuntime.targetPackage }.getOrNull() ?: "unknown"
-        return "HyperBG-ablate-${BuildConfig.VERSION_NAME}-$pkg.txt"
+        return "HyperBG-ablate-${BuildConfig.VERSION_NAME}-$pkg-${processTag()}.txt"
     }
 
     /** 每个进程只在文件开头写一次会话信息。 */
@@ -783,6 +801,10 @@ internal object DiagnosticsTrace {
                 compactBuffer.append("# HyperBG 诊断结论（只含结论，无需翻找）\n")
                 compactBuffer.append("moduleVersion=").append(BuildConfig.VERSION_NAME).append('\n')
                 compactBuffer.append("package=").append(HookRuntime.targetPackage ?: "unknown").append('\n')
+                // diag31：把进程名与 pid 写在文件头。之前同包多进程互相覆盖，
+                // 用户手里的「唯一一份」其实是两个进程里活下来的那一个，我无从判断读到的是谁。
+                compactBuffer.append("process=").append(processTag())
+                    .append(" pid=").append(android.os.Process.myPid()).append('\n')
                 compactBuffer.append("sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n')
                 compactBuffer.append('\n')
             }
