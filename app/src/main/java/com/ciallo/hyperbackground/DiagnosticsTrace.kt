@@ -293,6 +293,117 @@ internal object DiagnosticsTrace {
             runCatching { appendSection(activity, body) }
                 .onFailure { HookRuntime.log("[HyperBG-trace] write failed: $it") }
         }
+        // 同一时刻抓一次真实像素，和视图树配对看：树说不白、屏幕白 = 白来自背后的合成。
+        runCatching { dumpPixels(activity, packageName, activityName, delay, collectSamplePoints(activity)) }
+            .onFailure { HookRuntime.log("[HyperBG-trace] pixels failed: $it") }
+    }
+
+    /** 一个待采样的屏幕点。 */
+    private class SamplePoint(val x: Int, val y: Int, val label: String)
+
+    /**
+     * 逐像素取证：把窗口真实画面抓成位图，在若干代表点上读颜色。
+     *
+     * 为什么需要它：视图树的 bg/fg 只能说明「这一层自己画什么」，说明不了
+     * 「屏幕上这一块看起来是什么颜色」。浅色下条目既没有 bg 也没有 fg，
+     * 却仍然是白的——那白一定来自「它后面」的合成结果，光看树永远看不出来。
+     * 这里直接读屏幕像素，白色区域一次点名，不用再猜。
+     */
+    private fun dumpPixels(
+        activity: Activity,
+        packageName: String,
+        activityName: String,
+        delay: Long,
+        points: List<SamplePoint>,
+    ) {
+        if (points.isEmpty()) return
+        if (android.os.Build.VERSION.SDK_INT < 26) return
+        val window = activity.window ?: return
+        val decor = window.decorView
+        val w = decor.width
+        val h = decor.height
+        if (w <= 0 || h <= 0) return
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            return
+        }
+        try {
+            android.view.PixelCopy.request(window, bmp, { result ->
+                try {
+                    if (result != android.view.PixelCopy.SUCCESS) return@request
+                    val sb = StringBuilder()
+                    sb.appendLine()
+                    sb.appendLine(
+                        "===== section: pixels $packageName/${activityName.substringAfterLast('.')} " +
+                            "delay=${delay}ms ${now()} =====",
+                    )
+                    var white = 0
+                    for (p in points) {
+                        if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) continue
+                        val c = bmp.getPixel(p.x, p.y)
+                        val a = Color.alpha(c)
+                        val r = Color.red(c)
+                        val g = Color.green(c)
+                        val b = Color.blue(c)
+                        val isWhite = a > 200 && minOf(r, g, b) > 205
+                        if (isWhite) white++
+                        sb.appendLine(
+                            "px [${p.x},${p.y}] #${String.format("%08X", c)} white=$isWhite ${p.label}",
+                        )
+                    }
+                    sb.appendLine("pxWhiteCount=$white/${points.size}")
+                    sb.appendLine("===== end section =====")
+                    val ctx = activity.applicationContext ?: return@request
+                    kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-px") {
+                        runCatching { appendSection(ctx, sb.toString()) }
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }, mainHandler)
+        } catch (_: Throwable) {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * 采样点选取：整宽容器（可能是白底来源）+ 每个可见条目的中心。
+     * 只取中心点，避免采样点爆炸；条目中心恰好是用户看到「白条」的位置。
+     */
+    private fun collectSamplePoints(activity: Activity): List<SamplePoint> {
+        val root = activity.window?.decorView as? ViewGroup ?: return emptyList()
+        val dm = activity.resources.displayMetrics
+        val screenW = dm.widthPixels
+        val out = ArrayList<SamplePoint>(64)
+        var visited = 0
+        fun walk(view: View, depth: Int) {
+            if (out.size >= 90 || visited >= 600) return
+            visited++
+            if (view.visibility == View.VISIBLE && view.width > 0 && view.height > 0) {
+                val name = idName(view)
+                val cls = view.javaClass.name.substringAfterLast('.')
+                val loc = IntArray(2)
+                view.getLocationInWindow(loc)
+                val cx = loc[0] + view.width / 2
+                val cy = loc[1] + view.height / 2
+                val label = "$cls${if (name.isEmpty()) "" else "#$name"}" +
+                    " [${view.width}x${view.height}] a=${String.format("%.2f", view.alpha)}"
+                val wide = view.width >= screenW * 0.5f
+                val rowLike = view.width >= screenW * 0.5f && view.height in 100..400
+                if (wide && depth <= 30) out.add(SamplePoint(cx, cy, label))
+                if (rowLike && depth > 6) {
+                    // 条目再取左右三分之一处，避免中心被图标/文字干扰
+                    out.add(SamplePoint(loc[0] + view.width / 6, cy, "$label L"))
+                    out.add(SamplePoint(loc[0] + view.width * 5 / 6, cy, "$label R"))
+                }
+            }
+            if (view is ViewGroup && depth < 34) {
+                for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
+            }
+        }
+        runCatching { walk(root, 0) }
+        return out
     }
 
     private fun now(): String =

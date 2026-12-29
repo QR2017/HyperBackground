@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag15
+## 1.4.7-diag16
 
 ### 修复
 
@@ -19,6 +19,9 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
 - 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 - **修正上一版的无效改法**：`Drawable.setAlpha()` 对 MIUIX 的 `CardStateDrawable`（自绘 drawable）不生效——diag8 采样到的颜色是 `#FF000000`（纯黑），与肉眼看到的白完全不符，说明它的填充色不在 `constantState` 里，`alpha` 那条路走不通。改为给它挂 `PorterDuffColorFilter(0x4DFFFFFF, SRC_ATOP)`：逐像素替换成 30% 白、保留原图形 alpha，圆角与按下态形状都不变。还原时 `colorFilter = null`。
+- **撤销 diag15 的双层背景改动**：用户指出「背景图一直没问题，只是被设置入口的白色挡住」。diag15 改的是图片合成方式，方向错误，整块回滚（`BackgroundMediaView.kt` 回到 `3fbfb71`）。
+- **新增屏幕像素取证（`pixels` 段）**：用 `PixelCopy` 抓当前窗口真实画面，在「整宽容器中心」与「每个可见条目的中心/左右三分之一处」读色，逐点输出 `#AARRGGBB` 与 `white=true/false`，末尾汇总 `pxWhiteCount=n/m`。
+  存在的理由：视图树的 `bg`/`fg` 只能说明「这一层自己画什么」，说明不了「屏幕上这块是什么颜色」。diag14 的树里条目既无 `fg` 也无 `bg`，屏幕上却仍是白——那白必然来自背后的合成，光看树永远查不出来。
 - **终于定位「浅色一片白、深色正常」的真正原因**：diag14 日志证明卡片底板已全部摘除（`adaptedCards=15`，树里 `fg=` 全部消失、`bg` 全为 `#00000000`），白色只剩窗口底色 `DecorView #FFF3F3F3 alpha=255`。而 `BackgroundMediaView` 把亮度滑块直接写成 `alpha = opacity/100`，于是画面 = 「60% 图 + 40% 窗口底」：浅色下被漂白，深色下（底色为黑）只是压暗——这正是「只有深色模式能看」的成因。
 - **改为「双层背景」**：图下面再垫一层同一张图压暗的衬底，容器保持不透明，透明度只作用在上层图上。这样淡出的永远是图自己，不会再露出窗口底色。压暗系数随亮度联动（`0.25 + 0.75 × opacity`），滑块手感保持「越低越淡」，但淡的是图不是白。动图（`AnimatedImageDrawable`）与视频不适用该方案，自动退回原有容器 alpha 行为。
 - **修复日志只记录最后一个页面（diag12 现场）**：日志文件名与包名无关，而每个被注入的进程各有一份内存缓冲、写盘时先删同名旧文件再整份重写，导致「最后写盘的那个进程覆盖掉其它进程」——用户开了十几个页面，文件里只剩最后停留的一页。现改为按包名分文件（`HyperBG-log-<版本>-<包名>.txt`）。无 root 前提下跨 app 写同一文件做不到，只能一 app 一文件。
