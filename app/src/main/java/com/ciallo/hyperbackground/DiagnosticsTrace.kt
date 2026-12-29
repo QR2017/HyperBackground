@@ -49,6 +49,15 @@ internal object DiagnosticsTrace {
         "/data/local/tmp/HyperBG",
     )
 
+    /**
+     * 单文件追加日志：全进程只产出一个文件，心跳与每份 trace 都是文件里的一段，
+     * 用户导出时不用再拼 6 个 txt（diag9 现场就是 2 个心跳 + 4 份 trace）。
+     */
+    private val LOG_FILE = "HyperBG-log-${BuildConfig.VERSION_NAME}.txt"
+
+    /** 每个进程只在文件开头写一次会话信息。 */
+    private val sessionOpened = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /** 每次 resume 后采样的延迟（毫秒）：先抓首帧，再抓稳定态。 */
     private val SNAPSHOT_DELAYS = longArrayOf(0L, 350L, 1200L)
 
@@ -103,30 +112,22 @@ internal object DiagnosticsTrace {
      */
     private fun heartbeat(): Boolean {
         val pkg = HookRuntime.targetPackage ?: "unknown"
-        val body = buildString {
-            appendLine("# HyperBackground diagnostics heartbeat")
-            appendLine("package=$pkg")
-            appendLine("moduleVersion=${BuildConfig.VERSION_NAME}")
-            appendLine("time=${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())}")
+        val section = buildString {
+            appendLine()
+            appendLine("===== section: heartbeat ($pkg) ${now()} =====")
             val probe = runCatching { RootShell.run("id") }
             val result = probe.getOrNull()
             appendLine("suExit=${result?.exitCode ?: -999}")
             appendLine("suStdout=${result?.stdout?.replace("\n", " ") ?: probe.exceptionOrNull()}")
             appendLine("suStderr=${result?.stderr?.replace("\n", " ") ?: ""}")
+            appendLine("===== end section =====")
         }
-        val name = "_installed-$pkg.txt"
-        val bytes = body.toByteArray()
         val ctx = appContext()
-        if (ctx != null && writeViaMediaStore(ctx, name, bytes)) {
-            HookRuntime.log("[HyperBG-trace] heartbeat -> Download/HyperBG/$name (MediaStore)")
-            return true
+        if (ctx == null) {
+            HookRuntime.log("[HyperBG-trace] heartbeat: no application context yet")
+            return false
         }
-        var ok = 0
-        for (dir in OUT_DIRS) {
-            if (writeViaRootRaw(body, name, dir)) ok++
-        }
-        HookRuntime.log("[HyperBG-trace] heartbeat: mediaStoreCtx=${ctx != null} rootDirs=$ok/${OUT_DIRS.size}")
-        return ok > 0
+        return appendSection(ctx, section)
     }
 
     private fun enabled(): Boolean = try {
@@ -175,15 +176,24 @@ internal object DiagnosticsTrace {
 
         logSummary(packageName, activityName, delay, lines)
 
-        val body = lines.joinToString("\n")
-        val slug = activityName.substringAfterLast('.').ifEmpty { "Activity" }
-        val tag = "trace-$packageName-$slug-${delay}ms.txt"
+        val body = buildString {
+            appendLine()
+            appendLine(
+                "===== section: trace $packageName/${activityName.substringAfterLast('.')} " +
+                    "delay=${delay}ms ${now()} =====",
+            )
+            appendLine(lines.joinToString("\n"))
+            appendLine("===== end section =====")
+        }
         // 写盘走 su，可能阻塞，放后台线程
         kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-w") {
-            runCatching { write(activity, body, tag) }
+            runCatching { appendSection(activity, body) }
                 .onFailure { HookRuntime.log("[HyperBG-trace] write failed: $it") }
         }
     }
+
+    private fun now(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
 
     /**
      * 把「带背景/前景的层」摘要写进模块日志（LSPosed → 日志 → 筛选 HyperBackground）。
@@ -328,34 +338,43 @@ internal object DiagnosticsTrace {
         }
     }
 
+    /** 单文件累积缓冲：MediaStore 只能整文件重写，所以每段追加后整份重写一次。 */
+    private val fileBuffer = StringBuilder()
+    private val fileLock = Any()
+
     /**
-     * 先写进目标进程自己的 cache 目录（无需权限），再用 root 复制到 /sdcard。
-     * 注入进程没有应用级 Context，所以目录从 Activity 取。
+     * 追加一段到唯一的日志文件（Download/HyperBG/HyperBG-log-<version>.txt）。
+     * 同一个进程的所有心跳与 trace 都靠这个入口累积，用户只需导出/回传一个文件。
+     * MediaStore 不支持 append，因此每段都整份重写——单段几百 KB，开销可接受。
      */
-    private fun write(activity: Activity, body: String, fileName: String) {
-        // 首选：MediaStore 写入 Download/HyperBG。
-        // 不需要 root、不需要任何权限，且文件管理器一定可见——HyperOS 上 su 经常没授权，
-        // 直写 /sdcard 会全线失败（diag3 现场就是四个落点都没文件）。
-        if (writeViaMediaStore(activity, fileName, body.toByteArray())) {
-            HookRuntime.log("[HyperBG-trace] wrote Download/HyperBG/$fileName (MediaStore)")
-            return
+    private fun appendSection(context: Context, section: String): Boolean {
+        val snapshot = synchronized(fileLock) {
+            if (!sessionOpened.getAndSet(true)) {
+                fileBuffer.append("# HyperBackground diagnostics log").append('\n')
+                fileBuffer.append("package=").append(HookRuntime.targetPackage ?: "unknown").append('\n')
+                fileBuffer.append("moduleVersion=").append(BuildConfig.VERSION_NAME).append('\n')
+                fileBuffer.append("sessionStart=").append(now()).append('\n')
+                fileBuffer.append("sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n')
+            }
+            fileBuffer.append(section)
+            // 兜底上限：超 4 MB 截掉前半，避免长时间挂着把文件撑爆。
+            if (fileBuffer.length > 4 * 1024 * 1024) {
+                fileBuffer.delete(0, fileBuffer.length - 2 * 1024 * 1024)
+                fileBuffer.insert(0, "# ... 前段已截断 ...\n")
+            }
+            fileBuffer.toString()
         }
-        val dir = try {
-            File(activity.cacheDir, "hyperbg-trace").also { it.mkdirs() }
-        } catch (error: Throwable) {
-            HookRuntime.log("[HyperBG-trace] cache dir failed: $error")
-            return
+        if (writeViaMediaStore(context, LOG_FILE, snapshot.toByteArray())) {
+            HookRuntime.log("[HyperBG-trace] appended -> Download/HyperBG/$LOG_FILE (${snapshot.length} chars)")
+            return true
         }
-        val tmp = File(dir, fileName)
-        if (!runCatching { tmp.writeText(body) }.isSuccess) {
-            HookRuntime.log("[HyperBG-trace] write temp failed: $tmp")
-            return
-        }
+        // MediaStore 不可用时退回 root 直写（内容 base64 传，避免引号/换行炸开 shell）。
         var ok = 0
         for (dir in OUT_DIRS) {
-            if (writeViaRoot(tmp, fileName, dir)) ok++
+            if (writeViaRootRaw(snapshot, LOG_FILE, dir)) ok++
         }
-        if (ok == 0) HookRuntime.log("[HyperBG-trace] all output dirs failed for $fileName")
+        HookRuntime.log("[HyperBG-trace] append fallback: rootDirs=$ok/${OUT_DIRS.size}")
+        return ok > 0
     }
 
     /**

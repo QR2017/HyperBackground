@@ -1402,14 +1402,20 @@ object BackgroundApplier {
         private val sampledColors = IdentityHashMap<Drawable.ConstantState, Int>()
         private val cardSurfaces = ArrayList<View>()
 
+        // 卡片压制用的固定滤镜实例：判重靠身份（!==），所以不能每次 new。
+        private val cardTintFilter = android.graphics.PorterDuffColorFilter(
+            SETTINGS_CARD_TINT, android.graphics.PorterDuff.Mode.SRC_ATOP)
+
         private companion object {
             const val RESCAN_WINDOW_MS = 2500L
-            const val SETTINGS_CARD_ALPHA = "hyperbg_settings_card_alpha"
-            const val SETTINGS_CARD_DRAWABLE = "hyperbg_settings_card_drawable"
-            // 浅色下卡片底由 255 降到 45（≈18% 白）。
-            // 实测 200（78%）肉眼仍是「纯白行」——白太多；18% 只留一层极淡的卡片感，
-            // 背景图从每行里透出来（与微信模块清白底同一思路），按压态仍因同一 drawable 变色可辨。
-            const val SETTINGS_CARD_ALPHA_VALUE = 45
+            // 浅色下卡片底压成 30% 白（0x4D）。
+            // 用 colorFilter 而不是 setAlpha：MIUIX 的 CardStateDrawable 是自绘 drawable，
+            // setAlpha() 是否落到实际绘制完全看它自己实现——diag8 实测采样色是 #FF000000
+            // （纯黑，与肉眼看到的白不符），说明它绘制时的颜色不在 constantState 里，
+            // setAlpha 那条路不可靠。PorterDuff.SRC_ATOP 是逐像素替换颜色、保留原图形 alpha，
+            // 圆角/描边/按下态形状都还在，只把「实心白」换成「30% 白」。
+            // 0x4DFFFFFF = 30% 白（alpha 77）。
+            const val SETTINGS_CARD_TINT = 0x4DFFFFFF
         }
 
         fun clear(view: View?) {
@@ -1722,17 +1728,12 @@ object BackgroundApplier {
             if (!fg.javaClass.name.contains("CardStateDrawable")) return
             if (!isLightMode(activity)) return
             try {
-                // RecyclerView 复用列表项时会换掉 foreground 实例（新 CardStateDrawable 又是 255），
-                // 所以不能「每个 view 只处理一次」，要按 drawable 实例身份判断并在每次重扫时补降。
-                val applied = view.getAdditionalInstanceField(SETTINGS_CARD_DRAWABLE)
-                if (applied !== fg) {
-                    view.setAdditionalInstanceField(SETTINGS_CARD_ALPHA, fg.alpha)
-                    view.setAdditionalInstanceField(SETTINGS_CARD_DRAWABLE, fg)
-                    if (!cardSurfaces.contains(view)) cardSurfaces.add(view)
+                // RecyclerView 复用列表项时会换掉 foreground 实例（新实例又是实心白），
+                // 所以每次重扫都检查，不按 view 只处理一次。
+                if (fg.colorFilter !== cardTintFilter) {
+                    fg.mutate().colorFilter = cardTintFilter
                 }
-                if (fg.alpha != SETTINGS_CARD_ALPHA_VALUE) {
-                    fg.mutate().alpha = SETTINGS_CARD_ALPHA_VALUE
-                }
+                if (!cardSurfaces.contains(view)) cardSurfaces.add(view)
             } catch (_: Throwable) {
             }
         }
@@ -1740,8 +1741,7 @@ object BackgroundApplier {
         private fun restoreSettingsCards() {
             for (view in cardSurfaces) {
                 try {
-                    view.foreground?.mutate()?.alpha =
-                        view.getAdditionalInstanceField(SETTINGS_CARD_ALPHA) as? Int ?: 255
+                    view.foreground?.mutate()?.colorFilter = null
                 } catch (_: Throwable) {
                 }
             }
