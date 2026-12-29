@@ -35,6 +35,65 @@ import com.ciallo.hyperbackground.util.setAdditionalInstanceField
 import java.util.ArrayList
 import java.util.IdentityHashMap
 
+/**
+ * 把一个 drawable 整体画进「带 alpha 的离屏图层」再合成回去。
+ *
+ * 为什么需要它：MIUIX 的 `CardStateDrawable` 是自绘 drawable，
+ * `setAlpha()` 它不实现，`colorFilter` 也未必用（diag8 采样到 #FF000000，与肉眼白色不符），
+ * 而 `PorterDuff.SRC_ATOP` 的公式是「结果 alpha = 目标 alpha」，对不透明底根本不降——
+ * diag10/diag11 就是这么白改的。
+ * `Canvas.saveLayerAlpha()` 是画布级操作，画进去的任何东西都会被乘上这个 alpha，
+ * 与 drawable 自己怎么实现无关，所以一定能透。
+ * 圆角、分组（首行圆上角/末行圆下角）、按下态全部由原 drawable 继续负责，形状不变。
+ */
+private class AlphaForegroundDrawable(
+    val inner: Drawable,
+    var layerAlpha: Int,
+) : Drawable() {
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.width() <= 0 || b.height() <= 0) return
+        val checkpoint = canvas.saveLayerAlpha(
+            b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), layerAlpha,
+        )
+        try {
+            inner.setBounds(b.left, b.top, b.right, b.bottom)
+            inner.draw(canvas)
+        } finally {
+            canvas.restoreToCount(checkpoint)
+        }
+    }
+
+    override fun setBounds(left: Int, top: Int, right: Int, bottom: Int) {
+        super.setBounds(left, top, right, bottom)
+        inner.setBounds(left, top, right, bottom)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        layerAlpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {
+        inner.colorFilter = colorFilter
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+
+    override fun isStateful(): Boolean = inner.isStateful
+
+    override fun setState(state: IntArray): Boolean = inner.setState(state)
+
+    override fun jumpToCurrentState() {
+        inner.jumpToCurrentState()
+    }
+
+    override fun setCallback(cb: Drawable.Callback?) {
+        super.setCallback(cb)
+        inner.callback = cb
+    }
+}
+
 object BackgroundApplier {
     // Namespace Xposed additional fields with the stable application id so sessions cannot
     // collide with another module using similar field names inside the hooked process.
@@ -1432,20 +1491,12 @@ object BackgroundApplier {
         private val sampledColors = IdentityHashMap<Drawable.ConstantState, Int>()
         private val cardSurfaces = ArrayList<View>()
 
-        // 卡片压制用的固定滤镜实例：判重靠身份（!==），所以不能每次 new。
-        private val cardTintFilter = android.graphics.PorterDuffColorFilter(
-            SETTINGS_CARD_TINT, android.graphics.PorterDuff.Mode.SRC_ATOP)
-
         private companion object {
             const val RESCAN_WINDOW_MS = 2500L
-            // 浅色下卡片底压成 30% 白（0x4D）。
-            // 用 colorFilter 而不是 setAlpha：MIUIX 的 CardStateDrawable 是自绘 drawable，
-            // setAlpha() 是否落到实际绘制完全看它自己实现——diag8 实测采样色是 #FF000000
-            // （纯黑，与肉眼看到的白不符），说明它绘制时的颜色不在 constantState 里，
-            // setAlpha 那条路不可靠。PorterDuff.SRC_ATOP 是逐像素替换颜色、保留原图形 alpha，
-            // 圆角/描边/按下态形状都还在，只把「实心白」换成「30% 白」。
-            // 0x4DFFFFFF = 30% 白（alpha 77）。
-            const val SETTINGS_CARD_TINT = 0x4DFFFFFF
+            // 卡片底整体乘上这个 alpha（0~255）。60 ≈ 24% 不透明，背景从卡片里透出来，
+            // 卡片圆角与分组轮廓仍由原 drawable 保留。
+            const val SETTINGS_CARD_LAYER_ALPHA = 60
+            const val SETTINGS_CARD_ORIGINAL = "hyperbg_settings_card_fg"
         }
 
         fun clear(view: View?) {
@@ -1742,6 +1793,8 @@ object BackgroundApplier {
         // 仅浅色模式执行：深色模式的卡片本来就是深色不透明，现在观感正常，不碰。
         private fun isSettingsCard(view: View): Boolean {
             val fg = view.foreground ?: return false
+            // 已被包裹过的卡片仍算卡片：否则清底逻辑会把它当普通面板处理。
+            if (fg is AlphaForegroundDrawable) return true
             if (!fg.javaClass.name.contains("CardStateDrawable")) return false
             val sampled = sampleDrawableColor(fg) ?: return false
             return Color.alpha(sampled) == 255
@@ -1755,15 +1808,30 @@ object BackgroundApplier {
 
         private fun adaptSettingsCardSurface(activity: Activity, view: View) {
             val fg = view.foreground ?: return
-            if (!fg.javaClass.name.contains("CardStateDrawable")) return
             if (!isLightMode(activity)) return
             try {
-                // RecyclerView 复用列表项时会换掉 foreground 实例（新实例又是实心白），
-                // 所以每次重扫都检查，不按 view 只处理一次。
-                if (fg.colorFilter !== cardTintFilter) {
-                    fg.mutate().colorFilter = cardTintFilter
+                // 已经包过：只校正 alpha 就返回。
+                // 注意必须放在 CardStateDrawable 判断之前——包裹后 foreground 的类型已经变了，
+                // 若先按类型判断会直接 return，永远走不到这里。
+                val wrapped = fg as? AlphaForegroundDrawable
+                if (wrapped != null) {
+                    if (wrapped.layerAlpha != SETTINGS_CARD_LAYER_ALPHA) {
+                        wrapped.layerAlpha = SETTINGS_CARD_LAYER_ALPHA
+                    }
+                    return
                 }
-                if (!cardSurfaces.contains(view)) cardSurfaces.add(view)
+                if (!fg.javaClass.name.contains("CardStateDrawable")) return
+                // 用「离屏图层 alpha」整体压低：与 drawable 自己怎么实现无关，
+                // 自绘的 CardStateDrawable 也一定能透。
+                // RecyclerView 复用会换掉 fg 实例，所以按实例身份判重、每次重扫补包裹。
+                val layer = AlphaForegroundDrawable(fg, SETTINGS_CARD_LAYER_ALPHA)
+                layer.setBounds(fg.bounds)
+                layer.setState(fg.state)
+                if (!cardSurfaces.contains(view)) {
+                    view.setAdditionalInstanceField(SETTINGS_CARD_ORIGINAL, fg)
+                    cardSurfaces.add(view)
+                }
+                view.foreground = layer
             } catch (_: Throwable) {
             }
         }
@@ -1771,7 +1839,9 @@ object BackgroundApplier {
         private fun restoreSettingsCards() {
             for (view in cardSurfaces) {
                 try {
-                    view.foreground?.mutate()?.colorFilter = null
+                    val original = view.getAdditionalInstanceField(SETTINGS_CARD_ORIGINAL) as? Drawable
+                    if (original != null) view.foreground = original
+                    view.removeAdditionalInstanceField(SETTINGS_CARD_ORIGINAL)
                 } catch (_: Throwable) {
                 }
             }

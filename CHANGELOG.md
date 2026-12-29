@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag11
+## 1.4.7-diag12
 
 ### 修复
 
@@ -19,6 +19,7 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
 - 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 - **修正上一版的无效改法**：`Drawable.setAlpha()` 对 MIUIX 的 `CardStateDrawable`（自绘 drawable）不生效——diag8 采样到的颜色是 `#FF000000`（纯黑），与肉眼看到的白完全不符，说明它的填充色不在 `constantState` 里，`alpha` 那条路走不通。改为给它挂 `PorterDuffColorFilter(0x4DFFFFFF, SRC_ATOP)`：逐像素替换成 30% 白、保留原图形 alpha，圆角与按下态形状都不变。还原时 `colorFilter = null`。
+- **修正 diag10/diag11 的压白手法（此前两版对卡片完全无效）**：`PorterDuff.SRC_ATOP` 的合成公式是「结果 alpha = 目标 alpha」，卡片本身是不透明（alpha 255），叠上 30% 白后仍然是不透明的白，降不了任何透明度。改为把卡片 `foreground` 包进一层 `AlphaForegroundDrawable`，用 `Canvas.saveLayerAlpha()` 把整个 drawable 画进带 alpha 的离屏图层再合成——这是画布级操作，与 drawable 自身如何实现无关，自绘的 `CardStateDrawable` 也一定能透。圆角与分组轮廓仍由原 drawable 负责，形状不变；`restore()` 时还原原实例。
 - **放开设置包二级页的全局背景**（用户要求）：`shouldSkipGlobal()` 原实现对 `com.android.settings` 除 `MiuiSettings` 与「我的设备」流程外**整包跳过**，导致「应用设置」「应用信息」「权限管理」等 SubSettings 页面从来没有背景图——这才是这些页面浅色下永远发白的根因（底下没有图，清底也无意义）。现在改为默认放开，仅排除解锁/凭据/指纹/生物识别/开机向导/恢复出厂等系统安全流程页。
 - **诊断日志合并成单文件**：全进程只写 `Download/HyperBG/HyperBG-log-<版本>.txt`，心跳和每份 trace 都是文件里的一段（`===== section: ... =====`），不用再拼 6 个 txt。
 
