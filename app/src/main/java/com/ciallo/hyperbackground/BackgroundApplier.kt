@@ -305,7 +305,9 @@ object BackgroundApplier {
             bmp.recycle()
             String.format("#%08X", c)
         } catch (e: Throwable) {
-            "err:" + e.javaClass.simpleName
+            // AnimatedImageDrawable（动图壁纸）是硬件位图，画到软件画布上必抛
+            // IllegalArgumentException —— 这不是错误，是「图是动图、采不到静帧色」。
+            if (e is IllegalArgumentException) "animated" else "err:" + e.javaClass.simpleName
         }
     }
 
@@ -329,7 +331,13 @@ object BackgroundApplier {
                 .filterIsInstance<android.widget.ImageView>()
                 .firstOrNull() ?: return "no-imageview"
             val d = img.drawable ?: return "no-drawable"
-            val src = sampleDrawableColorInt(d) ?: return "no-sample"
+            // 动图壁纸是硬件位图，软件画布采样必失败：如实标出，不要把「采不到」
+            // 说成「没画」。这两件事在排查里是相反结论。
+            val src = sampleDrawableColorInt(d) ?: return if (d is android.graphics.drawable.AnimatedImageDrawable) {
+                "src=animated(no-sw-sample) ready=" + media.isReady + " rendered=" + media.hasRenderedFrame
+            } else {
+                "no-sample"
+            }
             val a = media.alpha * (Color.alpha(src) / 255f)
             fun blend(s: Int, w: Int) = (s * a + w * (1 - a)).toInt().coerceIn(0, 255)
             val out = Color.argb(

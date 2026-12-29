@@ -1,5 +1,39 @@
 # 版本说明
 
+## 1.4.7-diag28
+
+### 修复：背景层挂上了、图也画了，但「清掉原生白底」一步从没跑过
+
+diag27 日志里有一处自相矛盾，是这轮真正的答案：
+
+```
+layerState=home{... ready=true rendered=false ...}
+src=err:IllegalArgumentException
+```
+
+- `ready=true` 说明背景图已经解码完；
+- `rendered=false` 说明 `FirstFrameCallback` 一直没进入「就绪」状态。
+
+而 `onReady` 回调里做的正是全部清底动作（`session.clear(...)`、`clearNamed(...)`）。
+回调不来，清底就一次都不跑 —— 用户看到的就是**原始白页面**，
+与「看不到背景图，就是原始画面」完全吻合。前面十几版一直在找「哪一层盖住了」，
+其实是那一步根本没执行。
+
+#### 两处根因
+
+1. **`onReady` 赋值时机太晚**。首次绘制时 `onReady` 还是 null，`afterDraw()` 直接
+   `return`，之后没有任何东西保证会再画一次 → 永远不触发。
+   改为：给 `onReady` 赋值时就点着兜底计时器，不再依赖「下次重绘」这种运气。
+2. **帧提交回调不保证一定来**。`registerFrameCommitCallback` 在部分页面上收不到回调
+   （日志里 `rendered=false` 就是证据）。补 500ms 超时兜底：只要图层已挂上窗口，
+   就认定就绪；未挂上则最多重试 6 次（每次 300ms），不会无限重投。
+
+#### 顺带把 `src=err:IllegalArgumentException` 说清楚
+
+那不是故障：壁纸是**动图**（`AnimatedImageDrawable`，硬件位图），画到软件画布上必然抛这个异常。
+之前日志里它长得像错误码，容易误判成"采样失败=图没画"。现在明确输出 `src=animated`，
+并在 `comp=` 里如实标注「动图无法软件采样」，不再把「采不到」混同于「没画上」。
+
 ## 1.4.7-diag27
 
 ### 诊断（不改行为，只加取证 + 修日志漏洞）
