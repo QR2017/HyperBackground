@@ -1,5 +1,15 @@
 # 版本说明
 
+## 1.4.7-diag23
+
+### 修复
+
+- **应用设置 / 隐私安全 / 系统个性化等二级页整页纯白**：diag22 日志显示这些页面从 `DecorView` 到内容容器一路 `#FFFFFFFF`，采样点上压着 `CardView#view_corner`、`LinearLayout#view_high_light_root`、`RelativeLayout#recommendLayout`、`#line_layout` —— 白在**条目自己的 `background`** 上，不是 `foreground`。原来的 `isSettingsCard` 只看 `foreground=CardStateDrawable`，这类条目抓不到；名字里带 `card`/`corner` 又被 `isSettingsTransparentSurface` 主动排除，于是两条路都漏了。
+- 新增 `adaptSettingsOpaqueRowSurface`：对「整行宽（≥ 屏宽 78%）+ 矮（80~700px）+ 采样色近中性（max-min ≤ 14）+ 亮度 ≥ 225 + 完全不透明」的条目，把 background 换成 alpha=60 的半透明壳，保留圆角与描边，背景图从条目里透出来。
+- 排除 `ImageView` / 按钮 / 开关 / 复选框 / 滑块 / 输入框 / `WebView` / `SurfaceView` / `TextView`，不碰控件自身底板。
+- `debugStats` 增加 `wrappedRowBg=<数量>` 与 `rowBg=` 逐条明细（类名#id[尺寸] 颜色），用来确认哪些条目被改到。
+- 恢复路径 `restoreSettingsRowBackgrounds` 挂在 `LayerSession.restore`，页面退出时还原原 background。
+
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
 ## 1.4.7-diag22

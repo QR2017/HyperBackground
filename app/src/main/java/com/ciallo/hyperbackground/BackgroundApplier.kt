@@ -96,12 +96,15 @@ object BackgroundApplier {
     @Volatile private var surfaceClearCount = 0
     @Volatile private var lastSkipReason = ""
     @Volatile private var decorationStripCount = 0
+    @Volatile private var whiteRowWrapCount = 0
+    private val rowWrapLog = StringBuilder()
 
     /** 一行文本，写进 trace 头部。 */
     fun debugStats(): String =
         "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount " +
-            "strippedDecorations=$decorationStripCount " +
-            SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason"
+            "strippedDecorations=$decorationStripCount wrappedRowBg=$whiteRowWrapCount " +
+            SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
+            (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
     // Namespace Xposed additional fields with the stable application id so sessions cannot
     // collide with another module using similar field names inside the hooked process.
@@ -1498,12 +1501,17 @@ object BackgroundApplier {
         private var lastRescanAt = 0L
         private val sampledColors = IdentityHashMap<Drawable.ConstantState, Int>()
         private val cardSurfaces = ArrayList<View>()
+        // diag23：条目自己的 background 是不透明白的，被换成半透明壳之后要能还原。
+        private val bgWrappedViews = ArrayList<View>()
+        private val bgWrappedOriginals = ArrayList<Drawable>()
 
         private companion object {
             const val RESCAN_WINDOW_MS = 2500L
             // 卡片底整体乘上这个 alpha（0~255）。60 ≈ 24% 不透明，背景从卡片里透出来，
             // 卡片圆角与分组轮廓仍由原 drawable 保留。
             const val SETTINGS_CARD_LAYER_ALPHA = 60
+            // 条目背景不透明白整体乘这个 alpha（0~255），与卡片底板保持一致。
+            const val SETTINGS_ROW_BG_LAYER_ALPHA = 60
             const val SETTINGS_CARD_ORIGINAL = "hyperbg_settings_card_fg"
         }
 
@@ -1569,6 +1577,7 @@ object BackgroundApplier {
         }
 
         private fun adaptSettingsCardsOnly(activity: Activity, view: View) {
+            adaptSettingsOpaqueRowSurface(activity, view)
             adaptSettingsCardSurface(activity, view)
             if (isLightMode(activity)) stripItemDecorations(view)
             if (view is ViewGroup) {
@@ -1688,6 +1697,7 @@ object BackgroundApplier {
             clearedViews.clear()
             originalBackgrounds.clear()
             restoreSettingsCards()
+            restoreSettingsRowBackgrounds()
             for (state in actionBarSurfaces) {
                 try {
                     state.view.callMethod("setPrimaryBackground", state.primaryBackground)
@@ -1798,6 +1808,9 @@ object BackgroundApplier {
                 if (isSettingsLightWash(activity, view) ||
                     isSettingsTransparentSurface(activity, view, root, idName)) {
                     clear(view)
+                } else {
+                    // diag23：条目自身的不透明白背景（CardView#view_corner 等）在这里降成半透明。
+                    adaptSettingsOpaqueRowSurface(activity, view)
                 }
             }
             adaptSettingsCardSurface(activity, view)
@@ -1858,6 +1871,61 @@ object BackgroundApplier {
             val mode = activity.resources.configuration.uiMode and
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK
             return mode != android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+
+        /**
+         * diag23：列表条目自己的 **background** 是不透明白。
+         *
+         * diag22 日志里 应用设置 / 隐私安全 / 系统个性化 等页整片 `#FFFFFFFF`：
+         * 采样点上压着 `CardView#view_corner`、`LinearLayout#view_high_light_root`、
+         * `RelativeLayout#recommendLayout`，全是 1128x212 左右的条目，
+         * 白留在它们的 background 上（不是 foreground，所以 isSettingsCard 抓不到；
+         * 名字带 card/corner 又被 isSettingsTransparentSurface 主动排除）。
+         *
+         * 处理：只把「整行宽 + 矮 + 不透明白」的条目背景换成 alpha=60 的壳，
+         * 保留圆角与描边，背景图从条目里透出来；不改布局、不删条目。
+         */
+        private fun adaptSettingsOpaqueRowSurface(activity: Activity, view: View) {
+            if (!isLightMode(activity)) return
+            val bg = view.background ?: return
+            if (bg is AlphaForegroundDrawable) return
+            val cls = view.javaClass.name.lowercase()
+            if (containsAny(cls, "imageview", "button", "switch", "checkbox", "radiobutton",
+                    "seekbar", "edittext", "imagebutton", "webview", "surfaceview",
+                    "textview")) return
+            val screenW = activity.resources.displayMetrics.widthPixels
+            if (screenW <= 0) return
+            if (view.width <= 0 || view.width < screenW * 0.78f) return
+            if (view.height < 80 || view.height > 700) return
+            val color = sampleDrawableColor(bg) ?: return
+            if (Color.alpha(color) != 255) return
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            if (maxOf(r, g, b) - minOf(r, g, b) > 14) return
+            if (minOf(r, g, b) < 225) return
+            if (!bgWrappedViews.contains(view)) {
+                bgWrappedViews.add(view)
+                bgWrappedOriginals.add(bg)
+                BackgroundApplier.whiteRowWrapCount++
+                BackgroundApplier.rowWrapLog.append(cls.substringAfterLast('.'))
+                    .append('#').append(resourceEntryName(activity, view.id))
+                    .append('[').append(view.width).append('x').append(view.height).append("] ")
+                    .append(String.format("#%06X", color and 0xFFFFFF)).append('\n')
+                if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
+            }
+            view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
+        }
+
+        private fun restoreSettingsRowBackgrounds() {
+            for (i in bgWrappedViews.indices) {
+                try {
+                    bgWrappedViews[i].background = bgWrappedOriginals[i]
+                } catch (_: Throwable) {
+                }
+            }
+            bgWrappedViews.clear()
+            bgWrappedOriginals.clear()
         }
 
         private fun adaptSettingsCardSurface(activity: Activity, view: View) {
