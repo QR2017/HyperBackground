@@ -172,6 +172,8 @@ internal object DiagnosticsTrace {
         lines.add("")
         walk(decor, lines, 0, "0")
 
+        logSummary(packageName, activityName, delay, lines)
+
         val body = lines.joinToString("\n")
         val slug = activityName.substringAfterLast('.').ifEmpty { "Activity" }
         val tag = "trace-$packageName-$slug-${delay}ms.txt"
@@ -179,6 +181,22 @@ internal object DiagnosticsTrace {
         kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-w") {
             runCatching { write(activity, body, tag) }
                 .onFailure { HookRuntime.log("[HyperBG-trace] write failed: $it") }
+        }
+    }
+
+    /**
+     * 把「带背景/前景的层」摘要写进模块日志（LSPosed → 日志 → 筛选 HyperBackground）。
+     * 这是文件落盘失败时的兜底取证通道：LSPosed 日志页可直接复制文本。
+     */
+    private fun logSummary(packageName: String, activityName: String, delay: Long, lines: List<String>) {
+        runCatching {
+            val key = lines.filter { it.contains(" bg=") || it.contains(" fg=") }
+            HookRuntime.log(
+                "[HyperBG-trace] ==== $packageName/${activityName.substringAfterLast('.')} delay=${delay}ms " +
+                    "layers=${key.size} ====",
+            )
+            key.take(80).forEach { HookRuntime.log("[HyperBG-trace] $it") }
+            if (key.size > 80) HookRuntime.log("[HyperBG-trace] ... 还有 ${key.size - 80} 层未打印")
         }
     }
 
