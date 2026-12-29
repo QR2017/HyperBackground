@@ -2,6 +2,20 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
+## 1.4.7-diag8
+
+### 修复
+
+- 修复浅色模式下设置页背景被铺满整页的不透明底遮住、只有深色模式才能看到背景的问题。根因是 `com.android.settings` 被 `LayerSession.refresh` 整包排除在布局清理之外，浅色 `#F3F3F3`（以及二级页 `ActionBarOverlayLayout`）不透明白底从未被清除；深色模式只是底色恰好为黑，60% 透明度的背景才显得正常。
+- 设置页新增独立清底通道：按「页面级容器」白名单清理（`action_bar_overlay_layout`、`main_content_scrollable_container`、`content_parent`、`nestedheaderlayout`、`scroll_headers`、`main_content`、`list_container`、`prefs_container`），不再套用通用 `isPageSurface` 规则，避免误清开关、滑块、选项 chip 等控件底板。
+- 设置页不透明白色卡片底板（`fg=CardStateDrawable`）在浅色模式下改为半透明（alpha 200），背景从卡片内透出，卡片轮廓、圆角与按压态保持不变；深色模式不处理，现有观感不变。
+- 设置页清底不再依赖「布局清理」总开关，只看全局壁纸是否对该包启用；仍可通过组件作用域单独禁用 `com.android.settings` 的布局清理。
+- 修复诊断中发现的二级页背景透明度与首页不一致问题：新增 `bgConfig` 诊断行输出各槽位透明度与文件大小，用于确认是否配置读取时序导致。
+
+### 优化
+
+- 布局重扫沿用原有 2.5 秒窗口与 200ms 节流，设置首页仅做卡片半透明化，不做容器清底，避免频繁重绘。
+
 ## 1.4.5-beta2
 
 ### 新增

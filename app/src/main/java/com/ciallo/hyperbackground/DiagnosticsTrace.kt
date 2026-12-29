@@ -165,6 +165,7 @@ internal object DiagnosticsTrace {
         lines.add("uiModeNight=${config.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES}")
         lines.add("themeMode=${readThemeMode(activity)}")
+        lines.add("bgConfig=${readBackgroundConfig()}")
         lines.add("screen=${activity.resources.displayMetrics.widthPixels}x" +
             "${activity.resources.displayMetrics.heightPixels} density=${activity.resources.displayMetrics.density}")
         lines.add("windowBackground=${describe(window.decorView.background)}")
@@ -205,6 +206,31 @@ internal object DiagnosticsTrace {
         prefs.getInt(BackgroundContract.SETTINGS_THEME_MODE, -1).toString()
     } catch (_: Throwable) {
         "?"
+    }
+
+    /**
+     * 背景配置快照：用来验证「同一槽位两条 trace 的 alpha 不一致」到底是 prefs 未就绪
+     * 还 是别的原因。只读不写，任何异常都降级成字符串，不影响 trace 主体。
+     */
+    private fun readBackgroundConfig(): String = try {
+        val prefs = HookRuntime.preferences()
+        val keys = listOf(
+            BackgroundContract.GLOBAL,
+            BackgroundContract.HOME,
+            BackgroundContract.DEVICE,
+            BackgroundContract.CONTACTS,
+            BackgroundContract.MMS,
+        )
+        val opacity = keys.joinToString(",") {
+            it + "=" + prefs.getInt(BackgroundContract.OPACITY_PREFIX + it, -1)
+        }
+        val sizes = keys.joinToString(",") {
+            it + "=" + prefs.getLong(BackgroundContract.SIZE_PREFIX + it, -1L)
+        }
+        val randomOn = prefs.getBoolean(BackgroundContract.UI_RANDOM_BG_ENABLED, false)
+        "opacity[$opacity] size[$sizes] random=$randomOn"
+    } catch (error: Throwable) {
+        "error=" + error.javaClass.simpleName + ":" + error.message
     }
 
     private fun walk(view: View, lines: MutableList<String>, depth: Int, path: String) {

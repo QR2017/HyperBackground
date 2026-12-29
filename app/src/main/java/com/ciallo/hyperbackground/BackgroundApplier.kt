@@ -126,6 +126,20 @@ object BackgroundApplier {
             ComponentKeys.encode(ComponentKeys.LAYOUT_CLEANUP, packageName) !in config.disabledComponents
     }
 
+    // 设置页（com.android.settings）的清底开关：不受 layout_cleanup 总开关约束。
+    // 浅色下 MIUIX 给整页铺 #F3F3F3 不透明底，把 60~100% 的背景图彻底压成一片惨白——
+    // 这是缺陷而不是可选的"清理美化"，所以只要该包仍启用全局壁纸就执行；
+    // 用户想关掉时仍可通过「布局清理」这一组件作用域单独禁用 com.android.settings。
+    private fun settingsCleanupAllowedFor(packageName: String): Boolean {
+        val config = globalWallpaperConfig()
+        if (!config.enabled) return false
+        if (packageName in config.disabledPackages) return false
+        if (ComponentKeys.encode(ComponentKeys.GLOBAL_WALLPAPER, packageName) in config.disabledComponents) {
+            return false
+        }
+        return ComponentKeys.encode(ComponentKeys.LAYOUT_CLEANUP, packageName) !in config.disabledComponents
+    }
+
     fun applyHome(activity: Activity?) {
         if (activity == null) return
         applyLayer(activity, BackgroundContract.HOME, HOME_SESSION, true)
@@ -1369,10 +1383,6 @@ object BackgroundApplier {
     }
 
     private class LayerSession(val media: BackgroundMediaView) {
-        private companion object {
-            const val RESCAN_WINDOW_MS = 2500L
-        }
-
         private val clearedViews = ArrayList<View>()
         private val originalBackgrounds = ArrayList<Drawable>()
         private val clearedImages = ArrayList<ImageView>()
@@ -1390,6 +1400,14 @@ object BackgroundApplier {
         private var rescanDeadline = 0L
         private var lastRescanAt = 0L
         private val sampledColors = IdentityHashMap<Drawable.ConstantState, Int>()
+        private val cardSurfaces = ArrayList<View>()
+
+        private companion object {
+            const val RESCAN_WINDOW_MS = 2500L
+            const val SETTINGS_CARD_ALPHA = "hyperbg_settings_card_alpha"
+            // 浅色下卡片底由 255 降到 200（≈78%）：背景透上来约两成，卡片轮廓与文字清晰度不变。
+            const val SETTINGS_CARD_ALPHA_VALUE = 200
+        }
 
         fun clear(view: View?) {
             if (view == null || view === media) return
@@ -1411,18 +1429,49 @@ object BackgroundApplier {
 
         fun refresh(activity: Activity, home: Boolean) {
             val root = observedRoot
-            if (home || root == null) return
-            if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS ||
-                !layoutCleanupAllowedFor(activity.packageName)) {
+            if (root == null) return
+            val settings = activity.packageName == BackgroundContract.PACKAGE_SETTINGS
+            if (home) {
+                // 首页（MiuiSettings 的 HOME 通道）不做容器清底：容器由宿主自己绘制，
+                // 清掉会把页头/列表变成穿透的窟窿。首页遮白全部来自卡片底板，
+                // 所以这里只把卡片降成半透明，并把浅色下不透光的页头容器一并处理。
+                if (settings && settingsCleanupAllowedFor(activity.packageName)) {
+                    sampledColors.clear()
+                    adaptSettingsCardsOnly(activity, root)
+                    observedActivity = activity
+                    rescanDeadline = SystemClock.uptimeMillis() + RESCAN_WINDOW_MS
+                    if (layoutListener == null) installLayoutRescan(root)
+                }
+                return
+            }
+            val allowed = if (settings) {
+                settingsCleanupAllowedFor(activity.packageName)
+            } else {
+                layoutCleanupAllowedFor(activity.packageName)
+            }
+            if (!allowed) {
                 removeLayoutRescan()
                 return
             }
             sampledColors.clear()
-            clearPageSurfaces(activity, root, root, 0)
+            if (settings) {
+                clearSettingsPageSurfaces(activity, root, root, 0)
+            } else {
+                clearPageSurfaces(activity, root, root, 0)
+            }
             if (transparentTopBar) clearActionBarSurfaces(activity, root, 0)
             observedActivity = activity
             rescanDeadline = SystemClock.uptimeMillis() + RESCAN_WINDOW_MS
             if (layoutListener == null) installLayoutRescan(root)
+        }
+
+        private fun adaptSettingsCardsOnly(activity: Activity, view: View) {
+            adaptSettingsCardSurface(activity, view)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    adaptSettingsCardsOnly(activity, view.getChildAt(i))
+                }
+            }
         }
 
         private fun installLayoutRescan(root: ViewGroup) {
@@ -1431,8 +1480,18 @@ object BackgroundApplier {
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 val observed = observedRoot
                 val activity = observedActivity
+                val settings = activity != null &&
+                    activity.packageName == BackgroundContract.PACKAGE_SETTINGS
+                // 设置首页只做卡片半透明化，不做容器清底（容器已由 clearNamed 处理）。
+                val cardsOnly = settings && homeMode
+                val cleanupAllowed = when {
+                    activity == null -> false
+                    cardsOnly -> true
+                    settings -> settingsCleanupAllowedFor(activity.packageName)
+                    else -> layoutCleanupAllowedFor(activity.packageName)
+                }
                 if (observed == null || activity == null || activity.isFinishing || activity.isDestroyed ||
-                    !layoutCleanupAllowedFor(activity.packageName)) {
+                    !cleanupAllowed) {
                     removeLayoutRescan()
                     return@OnGlobalLayoutListener
                 }
@@ -1440,8 +1499,14 @@ object BackgroundApplier {
                 if (now - lastRescanAt < 200L) return@OnGlobalLayoutListener
                 lastRescanAt = now
                 sampledColors.clear()
-                clearPageSurfaces(activity, observed, observed, 0)
-                if (transparentTopBar) clearActionBarSurfaces(activity, observed, 0)
+                if (cardsOnly) {
+                    adaptSettingsCardsOnly(activity, observed)
+                } else if (settings) {
+                    clearSettingsPageSurfaces(activity, observed, observed, 0)
+                } else {
+                    clearPageSurfaces(activity, observed, observed, 0)
+                }
+                if (!cardsOnly && transparentTopBar) clearActionBarSurfaces(activity, observed, 0)
                 if (now > rescanDeadline) removeLayoutRescan()
             }
             layoutListener = listener
@@ -1478,6 +1543,7 @@ object BackgroundApplier {
             }
             clearedViews.clear()
             originalBackgrounds.clear()
+            restoreSettingsCards()
             for (state in actionBarSurfaces) {
                 try {
                     state.view.callMethod("setPrimaryBackground", state.primaryBackground)
@@ -1572,6 +1638,107 @@ object BackgroundApplier {
                     clearPageSurfaces(activity, view.getChildAt(i), root, depth + 1)
                 }
             }
+        }
+
+        // 设置进程专用清底：只按「页面级容器」白名单+几何条件清，不跑通用 isPageSurface。
+        // 理由：设置页控件密度极高（开关/滑块/卡片/选项 chip），通用规则按尺寸+中性色判定
+        // 会把控件自身的底板一起抹掉，造成控件"消失"。这里只动承载整页内容的容器，
+        // 以及浅色下不透光的卡片底板（改半透明，保留卡片轮廓）。
+        private fun clearSettingsPageSurfaces(activity: Activity, view: View?, root: View, depth: Int) {
+            if (view == null || view === media) return
+            if (view.visibility != View.VISIBLE) return
+            val idName = resourceEntryName(activity, view.id)
+            if (SETTINGS_PAGE_CONTAINERS.contains(idName)) {
+                clear(view)
+            } else if (!isSettingsCard(view) && isSettingsTransparentSurface(activity, view, root, idName)) {
+                clear(view)
+            }
+            adaptSettingsCardSurface(activity, view)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    clearSettingsPageSurfaces(activity, view.getChildAt(i), root, depth + 1)
+                }
+            }
+        }
+
+        // 整页容器：清成透明后由模块背景接管（trace 实测这些 id 存在于设置各页）。
+        private val SETTINGS_PAGE_CONTAINERS = listOf(
+            "action_bar_overlay_layout",
+            "main_content_scrollable_container",
+            "content_parent",
+            "nestedheaderlayout",
+            "nested_header_layout",
+            "scroll_headers",
+            "main_content",
+            "list_container",
+            "prefs_container",
+            "preference_recyclerview",
+        )
+
+        // MIUIX 卡片（HyperCellLayout / 列表条目 LinearLayout）拿 fg=CardStateDrawable 画底板，
+        // 浅色下是不透明白，把整行内容变成白条，背景只在卡片缝里透出。
+        // 处理方式：不改 bg、不改布局，只降 fg 自身 alpha，保住卡片轮廓与按压反馈。
+        // 仅浅色模式执行：深色模式的卡片本来就是深色不透明，现在观感正常，不碰。
+        private fun isSettingsCard(view: View): Boolean {
+            val fg = view.foreground ?: return false
+            if (!fg.javaClass.name.contains("CardStateDrawable")) return false
+            val sampled = sampleDrawableColor(fg) ?: return false
+            return Color.alpha(sampled) == 255
+        }
+
+        private fun isLightMode(activity: Activity): Boolean {
+            val mode = activity.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            return mode != android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+
+        private fun adaptSettingsCardSurface(activity: Activity, view: View) {
+            val fg = view.foreground ?: return
+            if (!fg.javaClass.name.contains("CardStateDrawable")) return
+            if (!isLightMode(activity)) return
+            if (view.getAdditionalInstanceField(SETTINGS_CARD_ALPHA) != null) return
+            try {
+                // 只降卡片底板自身的不透明度（默认 255）→ 白卡变半透明白，背景从卡片里透上来，
+                // 而卡片轮廓、圆角、按压态全部保留。深色模式不处理，避免破坏现有正常观感。
+                val base = fg.alpha
+                view.setAdditionalInstanceField(SETTINGS_CARD_ALPHA, base)
+                fg.mutate().alpha = SETTINGS_CARD_ALPHA_VALUE
+                cardSurfaces.add(view)
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun restoreSettingsCards() {
+            for (view in cardSurfaces) {
+                try {
+                    view.foreground?.mutate()?.alpha =
+                        view.getAdditionalInstanceField(SETTINGS_CARD_ALPHA) as? Int ?: 255
+                } catch (_: Throwable) {
+                }
+            }
+            cardSurfaces.clear()
+        }
+
+        private fun isSettingsTransparentSurface(
+            activity: Activity,
+            view: View,
+            root: View,
+            idName: String,
+        ): Boolean {
+            val bg = view.background ?: return false
+            if (containsAny(idName, "card", "button", "switch", "checkbox", "icon",
+                    "avatar", "image", "banner", "chip", "badge", "thumb", "track", "seek")) {
+                return false
+            }
+            val cls = view.javaClass.name.lowercase()
+            if (containsAny(cls, "cardview", "button", "switch", "checkbox", "seekbar",
+                    "sliding", "edittext")) return false
+            if (view is ImageView) return false
+            val rootWidth = maxOf(root.width, activity.resources.displayMetrics.widthPixels)
+            val rootHeight = maxOf(root.height, activity.resources.displayMetrics.heightPixels)
+            if (view.width < (rootWidth * 0.94f).toInt()) return false
+            if (view.height < (rootHeight * 0.15f).toInt()) return false
+            return isOpaqueNeutralColorDrawable(bg)
         }
 
         private fun isPageImage(activity: Activity, view: ImageView, root: View): Boolean {
@@ -1719,7 +1886,6 @@ object BackgroundApplier {
     }
 
     private class ActionBarSurface(val view: View, val primaryBackground: Drawable?)
-
     private class DeviceSession(
         val backgroundView: View,
         val originalVisibility: Int,
