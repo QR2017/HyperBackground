@@ -1296,7 +1296,7 @@ object BackgroundApplier {
             // sit one level higher in the known ActionBarOverlayLayout to continue behind the
             // status bar, back button and large title. We never promote to DecorView.
             if (old != null && !old.media.loadFailed && old.media.sourceKey() == source.cacheKey()
-                && old.media.parent === host && (old.observedRoot === host || !old.media.isReady)
+                && old.media.parent === host && old.observedRoot === host
             ) {
                 old.media.onHostResume()
                 old.refresh(activity, home)
@@ -1315,7 +1315,18 @@ object BackgroundApplier {
             val session = LayerSession(media)
             host.addView(media, 0, mediaParams)
             activity.setAdditionalInstanceField(fieldKey, session)
-            media.onReady = {
+
+            // 「清掉原生白底」到底该不该等背景图首帧？—— 不等。
+            //
+            // diag20~diag28 连着九版都踩在同一个坑上：清底动作全挂在 onReady 回调里，
+            // 而部分页面上「帧提交回调」根本不回来（现场日志：ready=true 但 rendered=false），
+            // 于是清底一次都没跑，用户一直看到原始白页面。
+            // 失败方向也选错了：等不到首帧就不清底 = 永远白屏；
+            // 提前清底、图后又画上来 = 最多一闪，代价小得多。
+            //
+            // 所以现在三次机会：立即清一次、两帧后再清一次、300/900ms 再各清一次，
+            // onReady 到了再清一次（新出现的卡片也能补上）。清底是幂等的，重复调用无副作用。
+            val applyClears: () -> Unit = {
                 if (!activity.isDestroyed && media.parent === host) {
                     if (host !== content) session.clear(host)
                     session.clear(content)
@@ -1343,6 +1354,13 @@ object BackgroundApplier {
                     session.attach(activity, host, home, transparentTopBar)
                 }
             }
+            media.onReady = { applyClears() }
+            applyClears()
+            // 宿主布局（页头/列表）往往在 addView 之后才落地，立即清那一次可能还扫不到，
+            // 补两次延迟重扫。用 post 而不是 Timer，随视图一起销毁，不会泄漏。
+            media.post { runCatching { applyClears() } }
+            media.postDelayed({ runCatching { applyClears() } }, 300L)
+            media.postDelayed({ runCatching { applyClears() } }, 900L)
             if (BackgroundContract.GLOBAL == slot) {
                 diagnostic(activity, "applied host=" + host.javaClass.name
                     + " root=" + (if (originalRoot == null) "none" else originalRoot.javaClass.name)
