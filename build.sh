@@ -26,7 +26,12 @@ if command -v sdkmanager >/dev/null 2>&1; then
         sdkmanager "platforms;android-37" "build-tools;36.0.0" >/dev/null
     fi
 fi
-"$GRADLE_HOME/bin/gradle" --no-daemon :app:assembleRelease
+GRADLE_ARGS=(--no-daemon :app:assembleRelease)
+# 无私有密钥库时（自用诊断包），允许回退到 Gradle debug 签名。
+if [[ "${HYPERBG_DIAG_DEBUG_SIGN:-}" == "1" ]]; then
+  GRADLE_ARGS+=(-PdiagSigning=debug)
+fi
+"$GRADLE_HOME/bin/gradle" "${GRADLE_ARGS[@]}"
 mkdir -p "$PROJECT_DIR/dist"
 APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" -maxdepth 1 -type f -name '*.apk' | head -n 1)"
 test -n "$APK"

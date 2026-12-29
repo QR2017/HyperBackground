@@ -15,7 +15,11 @@ val releaseSigningReady = listOf(
 ).all { !it.isNullOrBlank() }
 val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
 
-if (releaseRequested && !releaseSigningReady) {
+// 诊断包模式：没有私有密钥库时，允许用 Gradle 自动生成的 debug 密钥签名，
+// 只用于自测的视图树追踪包，不能作为正式发布物。
+val diagSigning = providers.gradleProperty("diagSigning").orNull.equals("debug", ignoreCase = true)
+
+if (releaseRequested && !releaseSigningReady && !diagSigning) {
     error("Release builds require the private HYPERBG signing environment variables")
 }
 
@@ -64,6 +68,8 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseSigningReady) {
                 signingConfig = signingConfigs.getByName("release")
+            } else if (diagSigning) {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
         create("releaseFast") {

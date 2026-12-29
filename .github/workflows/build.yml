@@ -68,19 +68,22 @@ jobs:
           echo "base64_len=${#HYPERBG_KEYSTORE_BASE64}" | tee "$DIAG"
           echo "password_len=${#HYPERBG_KEYSTORE_PASSWORD}" | tee -a "$DIAG"
           echo "alias=${HYPERBG_KEY_ALIAS}" | tee -a "$DIAG"
-          if [ -z "$HYPERBG_KEYSTORE_BASE64" ]; then echo "::error::HYPERBG_KEYSTORE_BASE64 为空或未配置"; exit 1; fi
-          if [ -z "$HYPERBG_KEYSTORE_PASSWORD" ]; then echo "::error::HYPERBG_KEYSTORE_PASSWORD 为空或未配置"; exit 1; fi
-          if [ -z "$HYPERBG_KEY_ALIAS" ]; then echo "::error::HYPERBG_KEY_ALIAS 为空或未配置"; exit 1; fi
+          if [ -z "$HYPERBG_KEYSTORE_BASE64" ] || [ -z "$HYPERBG_KEYSTORE_PASSWORD" ] || [ -z "$HYPERBG_KEY_ALIAS" ]; then
+            echo "::warning::私有签名 secrets 未配置，本次回退为 Gradle debug 签名（仅供自用诊断，不能用于分发）"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "path=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           SIGNING_DIR="$RUNNER_TEMP/hyperbackground-signing"
           mkdir -p "$SIGNING_DIR"
           KEYSTORE="$SIGNING_DIR/hyperbackground-release.p12"
-          # 容忍粘贴时带入的空白、换行与引号
           printf '%s' "$HYPERBG_KEYSTORE_BASE64" | tr -d ' \t\r\n"\'' | base64 --decode > "$KEYSTORE" || {
             echo "::error::base64 解码失败：HYPERBG_KEYSTORE_BASE64 可能被截断或含非法字符"; exit 1; }
           chmod 600 "$KEYSTORE"
           echo "p12_bytes=$(stat -c%s "$KEYSTORE")"
           keytool -list -storetype PKCS12 -keystore "$KEYSTORE" -storepass:env HYPERBG_KEYSTORE_PASSWORD -alias "$HYPERBG_KEY_ALIAS" || {
             echo "::error::keytool 打不开密钥库：密码或别名不匹配，或 p12 内容不完整"; exit 1; }
+          echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "path=$KEYSTORE" >> "$GITHUB_OUTPUT"
 
       - name: 构建 Release APK
@@ -91,6 +94,7 @@ jobs:
           HYPERBG_KEYSTORE_PASSWORD: ${{ secrets.HYPERBG_KEYSTORE_PASSWORD }}
           HYPERBG_KEY_ALIAS: ${{ secrets.HYPERBG_KEY_ALIAS }}
           HYPERBG_KEY_PASSWORD: ${{ secrets.HYPERBG_KEY_PASSWORD }}
+          HYPERBG_DIAG_DEBUG_SIGN: ${{ steps.signing.outputs.ready == 'true' && '0' || '1' }}
         run: |
           chmod +x build.sh
           ./build.sh
@@ -110,7 +114,11 @@ jobs:
           test -n "$VERSION_CODE"
           RAW="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
           ACTUAL="$(printf '%s' "$RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')"
-          test "$ACTUAL" = "$EXPECTED"
+          if [ "${{ steps.signing.outputs.ready }}" = "true" ]; then
+            test "$ACTUAL" = "$EXPECTED"
+          else
+            echo "::warning::本次为 debug 签名包，跳过证书指纹校验（cert=$ACTUAL）"
+          fi
           TARGET="HyperBackground-v$VERSION.apk"
           cp "$APK" "$TARGET"
           SHA256="$(sha256sum "$TARGET" | awk '{print $1}')"
