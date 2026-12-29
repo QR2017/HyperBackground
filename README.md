@@ -216,3 +216,20 @@ Release 本地构建需要提供：
 ## License
 
 本项目的许可证见仓库中的 [LICENSE](LICENSE) 文件。
+
+---
+
+## 本仓库说明（fork）
+
+本仓库是 [Solomonstery/HyperBackground](https://github.com/Solomonstery/HyperBackground) 的二次开发分支，
+目标：修复「系统处于浅色模式时自定义背景被不透明/半透明层遮挡」的问题。
+
+当前阶段：`1.4.6-diag1` 为诊断包，仅在原有代码基础上加了一条不影响既有行为的视图树追踪，
+用于定位浅色模式下具体遮挡层的资源 id 与背景色。
+
+- 追踪实现：`app/src/main/java/com/ciallo/hyperbackground/DiagnosticsTrace.kt`
+- 开关：模块偏好 `diag_trace_enabled`（默认开）
+- 输出：`/sdcard/HyperBG/trace-<包名>-<Activity>-<延迟>ms.txt`（经 `su` 复制；失败时回落 `/data/local/tmp/HyperBG`）
+- 编译开关：`app/build.gradle.kts` 中 `DIAG_TRACE`，正式修复后设为 `false`
+- 签名：本分支使用自有证书，与原版签名不兼容，安装前需卸载原版
+
