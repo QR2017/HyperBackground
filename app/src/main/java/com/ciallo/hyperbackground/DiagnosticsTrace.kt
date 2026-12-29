@@ -1,6 +1,8 @@
 package com.ciallo.hyperbackground
 
 import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -82,16 +85,23 @@ internal object DiagnosticsTrace {
         HookRuntime.log("[HyperBG-trace] installed")
         // su 可能弹授权框阻塞主线程，心跳放后台；一个进程只写一次。
         kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-hb") {
-            runCatching { heartbeat() }
-                .onFailure { HookRuntime.log("[HyperBG-trace] heartbeat failed: $it") }
+            // 注入时机早于 Application.onCreate，currentApplication() 可能还是 null，
+            // 因此重试几次，等到进程真正起来再写。
+            for (attempt in 0 until 6) {
+                val done = runCatching { heartbeat() }.getOrDefault(false)
+                if (done) return@thread
+                Thread.sleep(1500)
+            }
+            HookRuntime.log("[HyperBG-trace] heartbeat gave up after retries")
         }
     }
 
     /**
      * 安装时立刻写一个心跳文件，用来区分「模块根本没注入」和「注入了但页面没抓到」。
      * 同时把 su 探测结果写进文件，方便判断 root 通道是否可用。
+     * 返回 true 表示已写入成功。
      */
-    private fun heartbeat() {
+    private fun heartbeat(): Boolean {
         val pkg = HookRuntime.targetPackage ?: "unknown"
         val body = buildString {
             appendLine("# HyperBackground diagnostics heartbeat")
@@ -105,11 +115,18 @@ internal object DiagnosticsTrace {
             appendLine("suStderr=${result?.stderr?.replace("\n", " ") ?: ""}")
         }
         val name = "_installed-$pkg.txt"
+        val bytes = body.toByteArray()
+        val ctx = appContext()
+        if (ctx != null && writeViaMediaStore(ctx, name, bytes)) {
+            HookRuntime.log("[HyperBG-trace] heartbeat -> Download/HyperBG/$name (MediaStore)")
+            return true
+        }
         var ok = 0
         for (dir in OUT_DIRS) {
             if (writeViaRootRaw(body, name, dir)) ok++
         }
-        HookRuntime.log("[HyperBG-trace] heartbeat written to $ok/${OUT_DIRS.size} dirs")
+        HookRuntime.log("[HyperBG-trace] heartbeat: mediaStoreCtx=${ctx != null} rootDirs=$ok/${OUT_DIRS.size}")
+        return ok > 0
     }
 
     private fun enabled(): Boolean = try {
@@ -269,6 +286,13 @@ internal object DiagnosticsTrace {
      * 注入进程没有应用级 Context，所以目录从 Activity 取。
      */
     private fun write(activity: Activity, body: String, fileName: String) {
+        // 首选：MediaStore 写入 Download/HyperBG。
+        // 不需要 root、不需要任何权限，且文件管理器一定可见——HyperOS 上 su 经常没授权，
+        // 直写 /sdcard 会全线失败（diag3 现场就是四个落点都没文件）。
+        if (writeViaMediaStore(activity, fileName, body.toByteArray())) {
+            HookRuntime.log("[HyperBG-trace] wrote Download/HyperBG/$fileName (MediaStore)")
+            return
+        }
         val dir = try {
             File(activity.cacheDir, "hyperbg-trace").also { it.mkdirs() }
         } catch (error: Throwable) {
@@ -285,6 +309,41 @@ internal object DiagnosticsTrace {
             if (writeViaRoot(tmp, fileName, dir)) ok++
         }
         if (ok == 0) HookRuntime.log("[HyperBG-trace] all output dirs failed for $fileName")
+    }
+
+    /**
+     * 通过 MediaStore 写入「下载/HyperBG」，全程不需要 root 与运行时权限。
+     * 同名旧文件先删掉，避免生成 "xxx (1).txt" 堆积。
+     */
+    private fun writeViaMediaStore(context: Context, fileName: String, bytes: ByteArray): Boolean = try {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        runCatching {
+            resolver.delete(
+                collection,
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " +
+                    MediaStore.MediaColumns.RELATIVE_PATH + "=?",
+                arrayOf(fileName, "Download/HyperBG/"),
+            )
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/HyperBG")
+        }
+        val uri = resolver.insert(collection, values) ?: return false
+        resolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+    } catch (error: Throwable) {
+        HookRuntime.log("[HyperBG-trace] media store write failed: $error")
+        false
+    }
+
+    /** 注入进程里拿 Application（心跳没有 Activity 可用）。 */
+    private fun appContext(): Context? = try {
+        val clazz = Class.forName("android.app.ActivityThread")
+        clazz.getMethod("currentApplication").invoke(null) as? Context
+    } catch (_: Throwable) {
+        null
     }
 
     private fun writeViaRoot(source: File, fileName: String, dir: String): Boolean {
