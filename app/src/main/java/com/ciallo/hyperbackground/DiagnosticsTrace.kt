@@ -326,6 +326,41 @@ internal object DiagnosticsTrace {
     private class SamplePoint(val x: Int, val y: Int, val label: String)
 
     /**
+     * 从底到顶列出「包含该屏幕点」的所有可见层。
+     *
+     * 采样点只告诉我们「这个位置是白的」，不告诉我们「谁盖在上面」。
+     * 实际上一整块白往往是一层大面积不透明面板盖下去，底下所有层都跟着变白，
+     * 于是日志里每一行都是 `#FFFFFFFF`，反而看不出真凶。按绘制顺序打印层栈后，
+     * **最后一个带不透明背景的层** 就是元凶。此函数只读，不改任何控件状态。
+     */
+    private fun stackAt(root: View, x: Int, y: Int): List<String> {
+        val out = ArrayList<String>(24)
+        val loc = IntArray(2)
+        fun walk(view: View, depth: Int) {
+            if (depth > 40 || out.size >= 26) return
+            if (view.visibility != View.VISIBLE) return
+            view.getLocationInWindow(loc)
+            val left = loc[0]
+            val top = loc[1]
+            if (x < left || y < top || x >= left + view.width || y >= top + view.height) return
+            val name = idName(view)
+            val cls = view.javaClass.name.substringAfterLast('.')
+            out.add(
+                "$cls${if (name.isEmpty()) "" else "#$name"} " +
+                    "[${left},${top} ${view.width}x${view.height}] " +
+                    "a=${String.format("%.2f", view.alpha)} " +
+                    "z=${String.format("%.1f", view.elevation + view.translationZ)} " +
+                    "bg=${describe(view.background)}",
+            )
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
+            }
+        }
+        runCatching { walk(root, 0) }
+        return out
+    }
+
+    /**
      * 逐像素取证：把窗口真实画面抓成位图，在若干代表点上读颜色。
      *
      * 为什么需要它：视图树的 bg/fg 只能说明「这一层自己画什么」，说明不了
@@ -365,6 +400,11 @@ internal object DiagnosticsTrace {
                     var white = 0
                     val compact = StringBuilder()
                     val whites = StringBuilder()
+                    // 白点不止一处时，用户看到的是一整块白，光知道「哪些层的采样点白」
+                    // 还分不清「是谁盖在上面」。这里对前 3 个不同位置的白点各打一条
+                    // 「从底到顶的完整层栈」：绘制顺序在后的那层就是真正盖住背景的层。
+                    val stacks = StringBuilder()
+                    val stackPoints = ArrayList<SamplePoint>()
                     for (p in points) {
                         if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) continue
                         val c = bmp.getPixel(p.x, p.y)
@@ -373,7 +413,12 @@ internal object DiagnosticsTrace {
                         val g = Color.green(c)
                         val b = Color.blue(c)
                         val isWhite = a > 200 && minOf(r, g, b) > 205
-                        if (isWhite) white++
+                        if (isWhite) {
+                            white++
+                            if (stackPoints.size < 3 && stackPoints.none { it.x == p.x && it.y == p.y }) {
+                                stackPoints.add(p)
+                            }
+                        }
                         val hex = String.format("#%08X", c)
                         sb.appendLine("px [${p.x},${p.y}] $hex white=$isWhite ${p.label}")
                         // 白点单独成行：用户看到哪儿白，日志就直接点名那一层，不用去 92 行里找。
@@ -381,6 +426,15 @@ internal object DiagnosticsTrace {
                         // 紧凑版只留「文字描述里没有尺寸信息」的纯颜色行，且只取每层第一处
                         if (p.label.isNotEmpty()) compact.appendLine("$hex ${p.label}")
                     }
+                    for (p in stackPoints) {
+                        sb.appendLine("STACK @[${p.x},${p.y}] ${p.label}")
+                        stacks.appendLine("STACK @[${p.x},${p.y}]")
+                        for (line in stackAt(decor, p.x, p.y)) {
+                            sb.appendLine("  | $line")
+                            stacks.appendLine("  | $line")
+                        }
+                    }
+                    sb.appendLine("windowBg=${describe(decor.background)}")
                     sb.appendLine("pxWhiteCount=$white/${points.size}")
                     sb.appendLine("===== end section =====")
                     val ctx = activity.applicationContext ?: return@request
@@ -389,10 +443,11 @@ internal object DiagnosticsTrace {
                         runCatching {
                             appendCompact(
                                 ctx,
-                                "pxWhiteCount=$white/${points.size}\n" +
+                                "pxWhiteCount=$white/${points.size}\nwindowBg=${describe(decor.background)}\n" +
                                     (if (whites.isEmpty()) "(无白点)\n" else
                                         whites.toString().lines().distinct().take(24)
-                                            .joinToString("\n") + "\n"),
+                                            .joinToString("\n") + "\n") +
+                                    (if (stacks.isEmpty()) "" else stacks.toString()),
                             )
                         }
                     }

@@ -1,5 +1,16 @@
 # 版本说明
 
+## 1.4.7-diag24
+
+### 修复
+
+- **白卡片条目没被改到**：diag23 的 `adaptSettingsOpaqueRowSurface` 依赖 `sampleDrawableColor`（把 drawable 画进 **1×1** 位图取像素）判色，而 MIUIX 的卡片背景是带大圆角的 drawable——圆角半径大于画布时整张画布被裁掉，采到的是透明，于是「明明是白色卡片却判成非白」。本版把采样画布改成 **64×64 取中心像素**（中心不受圆角影响），中心仍透明时回退 1×1。另外对这批已知容器再加一道保险：`view_corner` / `view_high_light_root` / `recommendLayout` / `line_layout` / `l_highlight` / `cardview` 这类 id 或类名**直接认定**，不再依赖采样。
+
+### 诊断
+
+- 新增**层栈导出**：对前 3 个白点各输出一段 `STACK @[x,y]`，从 `DecorView` 往下列出所有包含该点的可见层（类名#id、位置、尺寸、alpha、z、background 描述）。一整块白往往是一层大面积不透明面板盖下去、底下每层都跟着变白，光看「哪些点的采样白」分不出谁盖在上面；层栈里**最后一个带不透明背景的层**就是元凶。
+- 精简日志增加 `windowBg=`（窗口背景 drawable 描述），用来确认 `DecorView` 自己有没有铺底。
+
 ## 1.4.7-diag23
 
 ### 修复

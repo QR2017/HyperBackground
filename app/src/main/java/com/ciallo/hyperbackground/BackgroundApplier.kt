@@ -98,6 +98,7 @@ object BackgroundApplier {
     @Volatile private var decorationStripCount = 0
     @Volatile private var whiteRowWrapCount = 0
     private val rowWrapLog = StringBuilder()
+    @Volatile private var lastHostState = "?"
 
     /** 一行文本，写进 trace 头部。 */
     fun debugStats(): String =
@@ -1897,13 +1898,22 @@ object BackgroundApplier {
             if (screenW <= 0) return
             if (view.width <= 0 || view.width < screenW * 0.78f) return
             if (view.height < 80 || view.height > 700) return
-            val color = sampleDrawableColor(bg) ?: return
-            if (Color.alpha(color) != 255) return
-            val r = Color.red(color)
-            val g = Color.green(color)
-            val b = Color.blue(color)
-            if (maxOf(r, g, b) - minOf(r, g, b) > 14) return
-            if (minOf(r, g, b) < 225) return
+            val idName = resourceEntryName(activity, view.id)
+            // diag23 实测：白卡片（CardView#view_corner / view_high_light_root /
+            // recommendLayout / line_layout / l_highlight）连采样都没通过——
+            // 它们的 background 是 MIUIX 自绘的 RoundRectDrawable，画进 1x1 位图
+            // 往往采样不可靠（圆角大于画布时画不出来）。所以这类「已知白卡片容器」
+            // 直接按 id/类名认定，不再依赖采样颜色。
+            val knownWhiteCard = KNOWN_WHITE_CARD_IDS.contains(idName) || cls.contains("cardview")
+            if (!knownWhiteCard) {
+                val color = sampleDrawableColor(bg) ?: return
+                if (Color.alpha(color) != 255) return
+                val r = Color.red(color)
+                val g = Color.green(color)
+                val b = Color.blue(color)
+                if (maxOf(r, g, b) - minOf(r, g, b) > 14) return
+                if (minOf(r, g, b) < 225) return
+            }
             if (!bgWrappedViews.contains(view)) {
                 bgWrappedViews.add(view)
                 bgWrappedOriginals.add(bg)
@@ -1911,11 +1921,23 @@ object BackgroundApplier {
                 BackgroundApplier.rowWrapLog.append(cls.substringAfterLast('.'))
                     .append('#').append(resourceEntryName(activity, view.id))
                     .append('[').append(view.width).append('x').append(view.height).append("] ")
-                    .append(String.format("#%06X", color and 0xFFFFFF)).append('\n')
+                    .append(if (knownWhiteCard) "known" else "sampled").append('\n')
                 if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
             }
             view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
         }
+
+        // MIUIX 已知的「不透明白卡片容器」：采样不可靠，直接按名字认定。
+        private val KNOWN_WHITE_CARD_IDS = setOf(
+            "view_corner",
+            "view_high_light_root",
+            "recommendlayout",
+            "line_layout",
+            "l_highlight",
+            "cardview",
+            "view_card",
+            "card_container",
+        )
 
         private fun restoreSettingsRowBackgrounds() {
             for (i in bgWrappedViews.indices) {
@@ -2120,12 +2142,25 @@ object BackgroundApplier {
         private fun sampleDrawableColor(bg: Drawable): Int? {
             return try {
                 val copy = (bg.constantState ?: return null).newDrawable().mutate()
-                val bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-                copy.setBounds(0, 0, 1, 1)
-                copy.draw(Canvas(bmp))
-                val color = bmp.getPixel(0, 0)
-                bmp.recycle()
+                // diag24：原来只画 1x1 位图。MIUIX 的白卡片背景是带大圆角的 drawable，
+                // 圆角半径大于画布时整张画布都被切掉，采到的是透明——于是「明明是白色
+                // 卡片却判定不是白」，diag23 一条都没改到。改成 64x64 取中心像素，
+                // 圆角不会影响到中心；若中心仍透明再回退到 1x1（有些不支持大画布）。
+                val color = renderSamplePixel(copy, 64) ?: renderSamplePixel(copy, 1)
                 color
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun renderSamplePixel(drawable: Drawable, size: Int): Int? {
+            return try {
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                drawable.setBounds(0, 0, size, size)
+                drawable.draw(Canvas(bmp))
+                val color = bmp.getPixel(size / 2, size / 2)
+                bmp.recycle()
+                if (Color.alpha(color) == 0) null else color
             } catch (_: Throwable) {
                 null
             }
