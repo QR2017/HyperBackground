@@ -296,6 +296,11 @@ internal object DiagnosticsTrace {
         // 同一时刻抓一次真实像素，和视图树配对看：树说不白、屏幕白 = 白来自背后的合成。
         runCatching { dumpPixels(activity, packageName, activityName, delay, collectSamplePoints(activity)) }
             .onFailure { HookRuntime.log("[HyperBG-trace] pixels failed: $it") }
+        // 稳定态（1200ms）做一次消融实验，直接测出「谁在画白」。
+        if (delay >= 1200L) {
+            runCatching { startAblation(activity, packageName, activityName) }
+                .onFailure { HookRuntime.log("[HyperBG-trace] ablate failed: $it") }
+        }
     }
 
     /** 一个待采样的屏幕点。 */
@@ -404,6 +409,124 @@ internal object DiagnosticsTrace {
         }
         runCatching { walk(root, 0) }
         return out
+    }
+
+    // ================= 消融实验（ablation）=================
+    //
+    // 前九版失败的共同原因：我在"猜"谁画白。视图树只能枚举 View，
+    // ItemDecoration / onDraw 自绘的东西树里看不见，猜一百次也是赌。
+    //
+    // 换成实验：把候选层逐个 alpha=0 藏掉，每藏一个就读一次屏幕像素。
+    // 哪一层藏掉后白色消失，它就一定是画白的那一层——不需要任何先验知识。
+    // 一次安装就能得到答案，不再消耗用户装第十版。
+
+    private class AblationTarget(val label: String, val view: View)
+
+    @Volatile private var ablationStarted = false
+
+    private val ABLATE_POINTS = listOf(600 to 1304, 600 to 1961, 224 to 774)
+
+    private fun collectAblationTargets(root: ViewGroup, out: MutableList<AblationTarget>) {
+        fun walk(v: View) {
+            if (v is ViewGroup && out.size < 6) {
+                val cls = v.javaClass.simpleName
+                val id = idName(v)
+                val label = when {
+                    cls.contains("SpringBackLayout") -> "SpringBackLayout"
+                    cls.contains("NestedHeaderLayout") -> "NestedHeaderLayout"
+                    id == "scroll_headers" -> "RecyclerView#scroll_headers"
+                    id == "main_content_scrollable_container" -> "main_content_scrollable_container"
+                    id == "search_result_ll" -> "search_result_ll"
+                    else -> null
+                }
+                if (label != null && v.width > 0 && v.height > 0) {
+                    out.add(AblationTarget(label, v))
+                }
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        runCatching { walk(root) }
+    }
+
+    private fun startAblation(activity: Activity, packageName: String, activityName: String) {
+        if (ablationStarted || !enabled()) return
+        if (android.os.Build.VERSION.SDK_INT < 26) return
+        val decor = activity.window?.decorView as? ViewGroup ?: return
+        val targets = ArrayList<AblationTarget>()
+        collectAblationTargets(decor, targets)
+        if (targets.isEmpty()) return
+        ablationStarted = true
+        val lines = StringBuilder()
+        lines.appendLine()
+        lines.appendLine(
+            "===== section: ablate $packageName/${activityName.substringAfterLast('.')} ${now()} =====",
+        )
+        lines.appendLine("targets=" + targets.joinToString(";") { it.label })
+        readPixels(activity) { baseline ->
+            lines.appendLine("baseline=$baseline")
+            stepAblation(activity, targets, 0, lines)
+        }
+    }
+
+    private fun stepAblation(
+        activity: Activity,
+        targets: List<AblationTarget>,
+        index: Int,
+        lines: StringBuilder,
+    ) {
+        if (index >= targets.size) {
+            lines.appendLine("===== end section =====")
+            val ctx = activity.applicationContext
+            if (ctx != null) {
+                kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-ab") {
+                    runCatching { appendSection(ctx, lines.toString()) }
+                }
+            }
+            return
+        }
+        val target = targets[index]
+        val old = target.view.alpha
+        target.view.alpha = 0f
+        mainHandler.postDelayed({
+            val done = runCatching {
+                readPixels(activity) { hex ->
+                    lines.appendLine("ablate[${target.label}] after=$hex")
+                    target.view.alpha = old
+                    stepAblation(activity, targets, index + 1, lines)
+                }
+                true
+            }.getOrDefault(false)
+            if (!done) {
+                target.view.alpha = old
+                stepAblation(activity, targets, index + 1, lines)
+            }
+        }, 420L)
+    }
+
+    private fun readPixels(activity: Activity, callback: (String) -> Unit) {
+        val window = activity.window ?: return
+        val decor = window.decorView
+        val w = decor.width
+        val h = decor.height
+        if (w <= 0 || h <= 0) return
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            return
+        }
+        runCatching {
+            android.view.PixelCopy.request(window, bmp, { result ->
+                val text = if (result == android.view.PixelCopy.SUCCESS) {
+                    ABLATE_POINTS.joinToString(",") { (x, y) ->
+                        if (x < w && y < h) String.format("#%08X", bmp.getPixel(x, y)) else "?"
+                    }
+                } else {
+                    "ERR$result"
+                }
+                bmp.recycle()
+                callback(text)
+            }, mainHandler)
+        }.onFailure { bmp.recycle() }
     }
 
     private fun now(): String =
