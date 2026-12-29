@@ -63,7 +63,10 @@ jobs:
           HYPERBG_KEYSTORE_PASSWORD: ${{ secrets.HYPERBG_KEYSTORE_PASSWORD }}
           HYPERBG_KEY_ALIAS: ${{ secrets.HYPERBG_KEY_ALIAS }}
         run: |
-          echo "b64_len=${#HYPERBG_KEYSTORE_BASE64} pw_len=${#HYPERBG_KEYSTORE_PASSWORD} alias=${HYPERBG_KEY_ALIAS}"
+          DIAG="$RUNNER_TEMP/sign-diag.txt"
+          echo "base64_len=${#HYPERBG_KEYSTORE_BASE64}" | tee "$DIAG"
+          echo "password_len=${#HYPERBG_KEYSTORE_PASSWORD}" | tee -a "$DIAG"
+          echo "alias=${HYPERBG_KEY_ALIAS}" | tee -a "$DIAG"
           if [ -z "$HYPERBG_KEYSTORE_BASE64" ]; then echo "::error::HYPERBG_KEYSTORE_BASE64 为空或未配置"; exit 1; fi
           if [ -z "$HYPERBG_KEYSTORE_PASSWORD" ]; then echo "::error::HYPERBG_KEYSTORE_PASSWORD 为空或未配置"; exit 1; fi
           if [ -z "$HYPERBG_KEY_ALIAS" ]; then echo "::error::HYPERBG_KEY_ALIAS 为空或未配置"; exit 1; fi
@@ -208,3 +211,33 @@ jobs:
               -f make_latest="$MAKE_LATEST" >/dev/null
           fi
           gh release upload "$TAG" "$APK_NAME" --clobber
+
+      - name: 回传构建诊断（失败时也执行）
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          {
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "sha=$GITHUB_SHA"
+            echo "job_status=${{ job.status }}"
+            echo "signing_step=${{ steps.signing.outcome }}"
+            echo "build_step=${{ steps.build_step.outcome }}"
+            echo "package_step=${{ steps.package.outcome }}"
+            echo '--- sign-diag ---'
+            cat "$RUNNER_TEMP/sign-diag.txt" 2>/dev/null || echo '(no diag file)'
+            echo '--- apksigner/keytool presence ---'
+            which keytool || true
+            keytool -help >/dev/null 2>&1 && echo 'keytool ok' || echo 'keytool missing'
+          } > "$RUNNER_TEMP/ci-status.txt"
+          cat "$RUNNER_TEMP/ci-status.txt"
+          WORK="$RUNNER_TEMP/status-repo"
+          rm -rf "$WORK"
+          git init -q "$WORK"
+          cp "$RUNNER_TEMP/ci-status.txt" "$WORK/ci-status.txt"
+          git -C "$WORK" add ci-status.txt
+          git -C "$WORK" -c user.name='ci-status' -c user.email='ci-status@users.noreply.github.com' \
+            commit -q -m "ci-status $GITHUB_RUN_ID"
+          git -C "$WORK" push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/ci-status
