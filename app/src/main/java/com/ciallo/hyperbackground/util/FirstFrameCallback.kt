@@ -50,7 +50,7 @@ internal class FirstFrameCallback(private val view: View) {
      * 这里只检查 isAttachedToWindow，不放 isShown —— 帧提交没来本身就可能是
      * 因为某种可见性判定抖动造成的，再卡 isShown 就会永远等不到。
      */
-    private val fallback = Runnable {
+    private val fallback: Runnable = Runnable {
         if (disposed || isReady || !fallbackArmed) return@Runnable
         if (!view.isAttachedToWindow) {
             // 还没挂上窗口就再等一轮，最多重试有限次数，避免无限重投。
