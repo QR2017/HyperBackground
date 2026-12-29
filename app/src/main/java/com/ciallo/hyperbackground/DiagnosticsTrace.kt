@@ -27,6 +27,8 @@ import java.util.WeakHashMap
  * 只在开关 `diag_trace_enabled` 打开时生效，默认打开；关闭后不产生任何额外开销。
  */
 internal object DiagnosticsTrace {
+    // 触发 CI 重建标记，诊断逻辑不变。
+
     /** 模块自身偏好里的开关；与背景通道同一份 SharedPreferences。 */
     private const val KEY_ENABLED = "diag_trace_enabled"
 
