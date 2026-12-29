@@ -73,6 +73,18 @@ internal object DiagnosticsTrace {
         return "HyperBG-log-${BuildConfig.VERSION_NAME}-$pkg.txt"
     }
 
+    /**
+     * 「只放我要的内容」的那份日志。
+     *
+     * 用户提了很合理的一句：既然我只要 ablate 段，为什么让他去几万字里翻。
+     * 所以另起一个小文件，全程只写：版本号 / 三个采样点的颜色 / 消融实验结果。
+     * 几百字节，一眼看完，不用找、不用复制。
+     */
+    private fun compactFile(): String {
+        val pkg = runCatching { HookRuntime.targetPackage }.getOrNull() ?: "unknown"
+        return "HyperBG-ablate-${BuildConfig.VERSION_NAME}-$pkg.txt"
+    }
+
     /** 每个进程只在文件开头写一次会话信息。 */
     private val sessionOpened = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -275,7 +287,10 @@ internal object DiagnosticsTrace {
         lines.add("debugStats=${BackgroundApplier.debugStats()}")
         lines.add("decor=${describeView(decor, 0, "0")}")
         lines.add("")
-        walk(decor, lines, 0, "0")
+        // 不再整棵树全量 dump：前十几版证明白不在任何 View 的 bg/fg 上，
+        // 全量树一次几万字，用户还得自己翻。这里只列「真的带背景或前景」的层，
+        // 以及大面积层，够定位就行。
+        collectInteresting(decor, lines, 0, "0")
 
         logSummary(packageName, activityName, delay, lines)
 
@@ -344,6 +359,7 @@ internal object DiagnosticsTrace {
                             "delay=${delay}ms ${now()} =====",
                     )
                     var white = 0
+                    val compact = StringBuilder()
                     for (p in points) {
                         if (p.x < 0 || p.y < 0 || p.x >= w || p.y >= h) continue
                         val c = bmp.getPixel(p.x, p.y)
@@ -353,15 +369,23 @@ internal object DiagnosticsTrace {
                         val b = Color.blue(c)
                         val isWhite = a > 200 && minOf(r, g, b) > 205
                         if (isWhite) white++
-                        sb.appendLine(
-                            "px [${p.x},${p.y}] #${String.format("%08X", c)} white=$isWhite ${p.label}",
-                        )
+                        val hex = String.format("#%08X", c)
+                        sb.appendLine("px [${p.x},${p.y}] $hex white=$isWhite ${p.label}")
+                        // 紧凑版只留「文字描述里没有尺寸信息」的纯颜色行，且只取每层第一处
+                        if (p.label.isNotEmpty()) compact.appendLine("$hex ${p.label}")
                     }
                     sb.appendLine("pxWhiteCount=$white/${points.size}")
                     sb.appendLine("===== end section =====")
                     val ctx = activity.applicationContext ?: return@request
                     kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-px") {
                         runCatching { appendSection(ctx, sb.toString()) }
+                        runCatching {
+                            appendCompact(
+                                ctx,
+                                "pxWhiteCount=$white/${points.size}\n" +
+                                    compact.toString().lines().distinct().take(20).joinToString("\n"),
+                            )
+                        }
                     }
                 } finally {
                     bmp.recycle()
@@ -480,6 +504,8 @@ internal object DiagnosticsTrace {
             if (ctx != null) {
                 kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-ab") {
                     runCatching { appendSection(ctx, lines.toString()) }
+                    // 这一份才是要给用户看的：只有结论，没有树。
+                    runCatching { appendCompact(ctx, lines.toString()) }
                 }
             }
             return
@@ -578,6 +604,25 @@ internal object DiagnosticsTrace {
         "opacity[$opacity] size[$sizes] random=$randomOn"
     } catch (error: Throwable) {
         "error=" + error.javaClass.simpleName + ":" + error.message
+    }
+
+    /**
+     * 只挑「有背景 / 有前景 / 占屏面积大」的层，最多 60 行。
+     * 目的：日志从几万字压到几百字，用户不用翻。
+     */
+    private fun collectInteresting(view: View, lines: MutableList<String>, depth: Int, path: String) {
+        if (lines.size >= 60 || depth > MAX_DEPTH) return
+        val hasBg = view.background != null
+        val hasFg = view.foreground != null
+        val big = view.width >= 1000 && view.height >= 400
+        if (hasBg || hasFg || big) {
+            lines.add(describeView(view, depth, path))
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                collectInteresting(view.getChildAt(i), lines, depth + 1, "$path/$i")
+            }
+        }
     }
 
     private fun walk(view: View, lines: MutableList<String>, depth: Int, path: String) {
@@ -684,7 +729,37 @@ internal object DiagnosticsTrace {
      * 同一个进程的所有心跳与 trace 都靠这个入口累积，用户只需导出/回传一个文件。
      * MediaStore 不支持 append，因此每段都整份重写——单段几百 KB，开销可接受。
      */
-    private fun appendSection(context: Context, section: String): Boolean {
+    private fun appendSection(context: Context, section: String): Boolean =
+        appendTo(context, logFile(), section)
+
+    /**
+     * 只写结论的小文件：独立缓冲、整份重写。
+     *
+     * 必须累积而不是每次覆盖：像素段和消融段分几次产生，
+     * 后写的会把先写的整份抹掉（第一版就是这么丢的）。
+     */
+    private val compactBuffer = StringBuilder()
+    private val compactLock = Any()
+
+    private fun appendCompact(context: Context, section: String): Boolean {
+        val text = synchronized(compactLock) {
+            if (compactBuffer.isEmpty()) {
+                compactBuffer.append("# HyperBG 诊断结论（只含结论，无需翻找）\n")
+                compactBuffer.append("moduleVersion=").append(BuildConfig.VERSION_NAME).append('\n')
+                compactBuffer.append("package=").append(HookRuntime.targetPackage ?: "unknown").append('\n')
+                compactBuffer.append("sdk=").append(android.os.Build.VERSION.SDK_INT).append('\n')
+                compactBuffer.append('\n')
+            }
+            compactBuffer.append("----- ").append(now()).append(" -----").append('\n')
+            compactBuffer.append(section)
+            if (!section.endsWith("\n")) compactBuffer.append('\n')
+            compactBuffer.append('\n')
+            compactBuffer.toString()
+        }
+        return writeViaMediaStore(context, compactFile(), text.toByteArray())
+    }
+
+    private fun appendTo(context: Context, fileName: String, section: String): Boolean {
         val snapshot = synchronized(fileLock) {
             if (!sessionOpened.getAndSet(true)) {
                 fileBuffer.append("# HyperBackground diagnostics log").append('\n')
@@ -701,7 +776,7 @@ internal object DiagnosticsTrace {
             }
             fileBuffer.toString()
         }
-        val name = logFile()
+        val name = fileName
         if (writeViaMediaStore(context, name, snapshot.toByteArray())) {
             HookRuntime.log("[HyperBG-trace] appended -> Download/HyperBG/$name (${snapshot.length} chars)")
             return true

@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag18
+## 1.4.7-diag19
 
 ### 修复
 
@@ -19,6 +19,10 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
 - 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 - **修正上一版的无效改法**：`Drawable.setAlpha()` 对 MIUIX 的 `CardStateDrawable`（自绘 drawable）不生效——diag8 采样到的颜色是 `#FF000000`（纯黑），与肉眼看到的白完全不符，说明它的填充色不在 `constantState` 里，`alpha` 那条路走不通。改为给它挂 `PorterDuffColorFilter(0x4DFFFFFF, SRC_ATOP)`：逐像素替换成 30% 白、保留原图形 alpha，圆角与按下态形状都不变。还原时 `colorFilter = null`。
+- **日志只写我要的内容**（用户指出）。之前让用户在几万字里手动找 `ablate` 段，属于设计失误。
+  本版额外生成一个结论文件 `Download/HyperBG/HyperBG-ablate-<版本>-<包名>.txt`，只有：版本、包名、
+  每个候选层隐藏后三个采样点的颜色、以及 `pxWhiteCount`。几百字节，一眼看完。完整树 dump 同时收窄
+  （只列带背景/前景或大面积的层，≤60 行），不再整棵打印。
 - **改用消融实验定位，不再猜测**。diag17 实测 `strippedDecorations=0`、`pxWhiteCount=72/92`，ItemDecoration 这条线也被否掉。前面九版失败的共同原因是「猜谁画白」：视图树只能枚举 View，`onDraw`/`ItemDecoration`/`Canvas` 自绘的东西在树里根本不可见。
   本版让模块自己做实验：把候选层（`SpringBackLayout` / `NestedHeaderLayout` / `RecyclerView#scroll_headers` / `main_content_scrollable_container` / `search_result_ll`）逐个 `alpha=0` 隐藏，每藏一层用 `PixelCopy` 读一次固定采样点，输出 `baseline` 与 `ablate[层名] after=#...`。**哪一层藏掉后白色消失，它就是画白的那一层**，一次安装即可定案，无需先验知识。
 - **找到真正的白色来源：RecyclerView 的 ItemDecoration**。diag16 的像素取证给出硬证据：账号行（第 0 项）能透出背景图（同一行左 `#7692B3`、右 `#8298B8`，纯色填充不可能左右不同），从第 1 项起整片 `#FFFFFFFF`，分界线正好落在列表项边界上；而树里所有项 `bg=#00000000`、`foreground` 已摘空、`RecyclerView.background` 也是 null。纯 androidx `RecyclerView` 只画「背景 / 子 View / ItemDecoration」三样，前两样均已排除 ⇒ 白来自 ItemDecoration。
