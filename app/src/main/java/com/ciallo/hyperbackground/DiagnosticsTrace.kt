@@ -88,8 +88,14 @@ internal object DiagnosticsTrace {
     /** 每个进程只在文件开头写一次会话信息。 */
     private val sessionOpened = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** 每次 resume 后采样的延迟（毫秒）：先抓首帧，再抓稳定态。 */
-    private val SNAPSHOT_DELAYS = longArrayOf(0L, 350L, 1200L)
+    /**
+     * 每次 resume 后采样的延迟（毫秒）。
+     *
+     * diag30：原来只到 1200ms，设置二级页的列表常在 1.5~3 秒后才 inflate 完，
+     * 于是最后一张快照拍到的还是“空壳白页”，看上去像“背景没生效”。
+     * 现在补 3000ms，把“真正稳定态”也留一份。
+     */
+    private val SNAPSHOT_DELAYS = longArrayOf(0L, 400L, 1200L, 3000L)
 
     /** 单文件上限，避免图形/视频页把日志刷到几十 MB。 */
     private const val MAX_LINES = 4000
@@ -97,7 +103,7 @@ internal object DiagnosticsTrace {
     private const val MAX_DEPTH = 40
 
     /** 同一个页面（内容签名）最多记几次，避免滚动/动态文案把日志刷爆。 */
-    private const val MAX_ROUNDS_PER_SIGNATURE = 2
+    private const val MAX_ROUNDS_PER_SIGNATURE = 4
 
     private var installed = false
 
@@ -191,9 +197,16 @@ internal object DiagnosticsTrace {
 
     private fun schedule(activity: Activity) {
         if (!enabled()) return
-        val sig = quickSignature(activity)
-        if (lastSignature[activity] == sig) return
+        // 无条件记账：这一行不参与任何去重，只要代码看到过这一页就一定留下痕迹。
+        // 有了它，「日志里没有应用设置」就只能有两种解释：页面没打开，或记账代码没跑到，
+        // 不再是我靠层栈形状去猜（前几版猜错过）。
+        ledger(activity)
         if (isFinishing(activity)) return
+        val sig = quickSignature(activity)
+        // diag30：删掉 `if (lastSignature[activity] == sig) return` 这个静默门。
+        // 它配合旧版「只按文字取签名」，让同一 Activity 内换页的签名全是空串，
+        // 第二页起一律被当成重复直接 return —— 这就是连续几份日志只有第一页的真因。
+        // 现在改由「每签名最多 MAX_ROUNDS 次」这支唯一预算来限量。
         val perActivity = dumpedRounds.getOrPut(activity) { HashMap() }
         val rounds = perActivity[sig] ?: 0
         if (rounds >= MAX_ROUNDS_PER_SIGNATURE) return
@@ -258,18 +271,62 @@ internal object DiagnosticsTrace {
         val sb = StringBuilder()
         var visited = 0
         fun walk(view: View, depth: Int) {
-            if (visited >= 400 || sb.length >= 300) return
+            if (visited >= 1200 || sb.length >= 700) return
             visited++
             if (view is TextView) {
                 val t = view.text?.toString()?.trim()
-                if (!t.isNullOrEmpty() && t.length < 30) sb.append(t).append('|')
+                if (!t.isNullOrEmpty()) sb.append(t.replace('\n', ' ').take(24)).append('|')
             }
-            if (view is ViewGroup && depth < 12) {
+            // diag30：结构兜底。设置页大量容器没有任何 TextView 文字，
+            // 旧版只按文字取签名 → 不同页面得到同一个空串 → 换页永远检测不到。
+            // 这里同时把层名与尺寸计入，滚动不影响（尺寸不变），换页一定变。
+            sb.append(view.javaClass.simpleName).append(':')
+                .append(view.width).append('x').append(view.height).append(',')
+            if (view is ViewGroup && depth < 20) {
                 for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
             }
         }
         walk(root, 0)
-        return sb.toString()
+        return fragmentNames(activity) + "#" + sb
+    }
+
+    /**
+     * 当前 Activity 里的 Fragment 类名。
+     *
+     * 设置二级页极可能是在同一个 Activity 里换 Fragment，不靠这个字段就无法区分
+     * 「同一个 MiuiSettings 的两个页面」。androidx 的 FragmentManager 只能反射取。
+     */
+    private fun fragmentNames(activity: Activity): String = runCatching {
+        val getter = activity.javaClass.methods.firstOrNull {
+            it.name == "getSupportFragmentManager" && it.parameterTypes.isEmpty()
+        } ?: return@runCatching ""
+        val fm = getter.invoke(activity) ?: return@runCatching ""
+        val list = fm.javaClass.getMethod("getFragments").invoke(fm) as? List<*> ?: return@runCatching ""
+        list.filterIsInstance<Any>().joinToString(",") { it.javaClass.simpleName }
+    }.getOrDefault("")
+
+    /** 账本节流时间戳：同一 Activity 250ms 内只记一次，避免刷爆文件。 */
+    private val ledgerAt = WeakHashMap<Activity, Long>()
+
+    /**
+     * 页面事件账本（不参与去重）。
+     *
+     * 只回答一个问题：**这份日志到底“看到”过哪些页面**。
+     * 写成 `PAGE resume=<Activity> frags=[...] decor=WxH`，一条一行。
+     */
+    private fun ledger(activity: Activity) {
+        val now = SystemClock.uptimeMillis()
+        if (now - (ledgerAt[activity] ?: 0L) < 250L) return
+        ledgerAt[activity] = now
+        val ctx = activity.applicationContext ?: return
+        val decor = activity.window?.decorView
+        val line = "PAGE resume=" + activity.javaClass.name.substringAfterLast('.') +
+            " frags=[" + fragmentNames(activity) + "]" +
+            " decor=" + (if (decor == null) "none" else decor.width.toString() + "x" + decor.height) +
+            "\n"
+        kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-ledger") {
+            runCatching { appendCompact(ctx, line) }
+        }
     }
 
     private fun dump(activity: Activity, packageName: String, activityName: String, delay: Long) {

@@ -1,5 +1,37 @@
 # 版本说明
 
+## 1.4.7-diag30
+
+### 修复：日志只记第一页（我自己的取证代码把二级页过滤掉了）
+
+用户指出「几版都是设置主界面，你怎么不怀疑自己的代码」——查了，确实是我这边三处缺陷：
+
+1. `quickSignature()` 只取前 400 个节点里**长度 <30 的 TextView 文字**。HyperOS 设置页层级极深，
+   前 400 个节点几乎全是容器、没有 TextView → 每页签名都是**空串**。
+2. 紧接着 `schedule()` 里有 `if (lastSignature[activity] == sig) return`。签名全空 ⇒
+   同一 Activity 内**从第二次换页起一律被当成「重复」直接 return**，后面的页面根本不写盘。
+   这才是「每份日志只有 MiuiSettings」的真因——不是页面没变，是我把它拦掉了。
+3. 快照最大延迟只有 1200ms，而设置二级页列表常在 1.5~3 秒后才 inflate 完，
+   连首屏快照拍的都还是空壳白页。
+
+改法：
+- 删掉 `lastSignature == sig` 这个静默门，改由「每签名最多 4 次」唯一预算限量；
+- 签名改为「**结构 + 文字 + Fragment 类名**」三合一（层名与尺寸也计入，滚动不影响、换页必变）;
+- 新增**无条件页面账本**：每次 resume 写一行 `PAGE resume=... frags=[...] decor=WxH`，
+  不参与任何去重。今后「日志里没有某页」就等于「代码从没见过这页」，不再靠猜；
+- 快照延迟改为 `0 / 400 / 1200 / 3000ms`。
+
+### 同时修：二级页和首页共用 Activity 时永远走不到清底
+
+`applyHome` 的首页分支按设计「只把卡片降半透明、不清容器背景」（清掉会让首页页头/列表变成窟窿）。
+若二级页与首页共用 `MiuiSettings` 这个 Activity，`shouldSkipGlobal` 会跳过 global 通道，
+只能走这个分支 ⇒ 二级页永远拿不到真正的清底。
+
+新增 `settingsSecondaryPageActive()`：从 FragmentManager 取当前 Fragment 类名，
+没有任何 home/dashboard 类 Fragment 时判定为二级页 → 改走 `clearSettingsPageSurfaces`
+并关掉 `homeMode`，让后续布局重扫也按二级页处理。取不到 Fragment 信息时保守按首页处理
+（「首页被误判成二级页」代价更大）。
+
 ## 1.4.7-diag29
 
 ### 修复：清底不再等背景图首帧（这是「原始白页面」的最后一环）

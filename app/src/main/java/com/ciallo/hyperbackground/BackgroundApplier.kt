@@ -1710,7 +1710,19 @@ object BackgroundApplier {
                 // 所以这里只把卡片降成半透明，并把浅色下不透光的页头容器一并处理。
                 if (settings && settingsCleanupAllowedFor(activity.packageName)) {
                     sampledColors.clear()
-                    adaptSettingsCardsOnly(activity, root)
+                    // diag30：设置二级页有可能和首页共用同一个 Activity（MiuiSettings 内换
+                    // Fragment）。那种情况下 global 通道被 shouldSkipGlobal 跳过，只会走到这里；
+                    // 而这里原来一律按「首页」处理、从不清容器背景 —— 二级页因此永远是原始白底。
+                    // 检出「当前不是首页 Fragment」时改走整套清底，并把 homeMode 关掉，
+                    // 让后续的布局重扫也用清底逻辑。
+                    val secondary = settingsSecondaryPageActive(activity)
+                    homeMode = !secondary
+                    if (secondary) {
+                        clearSettingsPageSurfaces(activity, root, root, 0)
+                        if (transparentTopBar) clearActionBarSurfaces(activity, root, 0)
+                    } else {
+                        adaptSettingsCardsOnly(activity, root)
+                    }
                     // 首页是「白条」最重的一页：列表自己 onDraw 铺整块白底，
                     // 视图树里 bg/fg 全空，只能关掉它的自绘。
                     SelfDrawnSurfaceSuppressor.attach(activity, root)
@@ -1752,6 +1764,29 @@ object BackgroundApplier {
                 }
             }
         }
+
+        /**
+         * 当前 Activity 是否停在「设置二级页」而不是首页。
+         *
+         * 只在拿不到 Fragment 信息时保守返回 false（按首页处理），
+         * 因为「首页被当成二级页」会把页头/列表清成窟窿，代价比「二级页没被当回事」大。
+         */
+        private fun settingsSecondaryPageActive(activity: Activity): Boolean = runCatching {
+            val getter = activity.javaClass.methods.firstOrNull {
+                it.name == "getSupportFragmentManager" && it.parameterTypes.isEmpty()
+            } ?: return@runCatching false
+            val fm = getter.invoke(activity) ?: return@runCatching false
+            val list = fm.javaClass.getMethod("getFragments").invoke(fm) as? List<*>
+                ?: return@runCatching false
+            val names = list.filterIsInstance<Any>().map { it.javaClass.simpleName }
+            if (names.isEmpty()) return@runCatching false
+            // 首页 Fragment 的类名里一定带 home / homepage / dashboard；
+            // 出现任何一个就按首页处理，一个都没有才认定是二级页。
+            names.none { n ->
+                val l = n.lowercase()
+                l.contains("home") || l.contains("dashboard")
+            }
+        }.getOrDefault(false)
 
         /**
          * 剥掉 RecyclerView 的 ItemDecoration。
