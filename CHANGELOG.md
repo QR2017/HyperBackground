@@ -2,7 +2,7 @@
 
 GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写入 GitHub Release 描述。版本名包含 `test`、`alpha`、`beta`、`rc` 或 `dev` 时会自动标记为 Pre-release。
 
-## 1.4.7-diag8
+## 1.4.7-diag9
 
 ### 修复
 
@@ -11,6 +11,13 @@ GitHub Actions 会按照 APK 的实际 `versionName` 提取对应章节，并写
 - 设置页不透明白色卡片底板（`fg=CardStateDrawable`）在浅色模式下改为半透明（alpha 200），背景从卡片内透出，卡片轮廓、圆角与按压态保持不变；深色模式不处理，现有观感不变。
 - 设置页清底不再依赖「布局清理」总开关，只看全局壁纸是否对该包启用；仍可通过组件作用域单独禁用 `com.android.settings` 的布局清理。
 - 修复诊断中发现的二级页背景透明度与首页不一致问题：新增 `bgConfig` 诊断行输出各槽位透明度与文件大小，用于确认是否配置读取时序导致。
+
+### 修复（diag9）
+
+- 浅色卡片底板由 78% 白降到 18% 白（alpha 45）：上一版 200 实测仍是「纯白行」，白色设置项看不透背景。现在背景图能从每行设置项里透出来，卡片轮廓与按压态保留。
+- `RecyclerView` 复用列表项会换掉 `foreground` 的 `CardStateDrawable` 实例（新实例又是 255），旧逻辑按 view 判重导致滚动后新行不再处理。改为按 drawable 实例身份判断，每次重扫补降。
+- 新增浅色「白色蒙版」清理：面积 ≥ 屏幕 28%、中性色、偏亮（minRGB ≥ 200）、有底色的面板按白名单外兜底清掉。典型对象是二级页「在查找其他设置吗」推荐面板（`#line_layout`，75% 白，占半屏）。
+- 诊断 trace 增加 `fga=` 输出 `foreground` 实例自身的 alpha，用于确认卡片是否真的降透明（采样 `constantState` 副本永远读到 255）。
 
 ### 优化
 

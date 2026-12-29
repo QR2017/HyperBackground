@@ -272,7 +272,10 @@ internal object DiagnosticsTrace {
         }
         val fg = view.foreground
         if (fg != null) {
+            // fga 是 drawable 实例自身的 alpha（不是 constantState 采样色），
+            // 用来确认卡片底板是否真的被降到半透明——采样走的是 newDrawable() 副本，永远是 255。
             sb.append(" fg=").append(describe(fg))
+                .append(" fga=").append(String.format("%.2f", fg.alpha))
         }
         return sb.toString()
     }

@@ -1405,8 +1405,11 @@ object BackgroundApplier {
         private companion object {
             const val RESCAN_WINDOW_MS = 2500L
             const val SETTINGS_CARD_ALPHA = "hyperbg_settings_card_alpha"
-            // 浅色下卡片底由 255 降到 200（≈78%）：背景透上来约两成，卡片轮廓与文字清晰度不变。
-            const val SETTINGS_CARD_ALPHA_VALUE = 200
+            const val SETTINGS_CARD_DRAWABLE = "hyperbg_settings_card_drawable"
+            // 浅色下卡片底由 255 降到 45（≈18% 白）。
+            // 实测 200（78%）肉眼仍是「纯白行」——白太多；18% 只留一层极淡的卡片感，
+            // 背景图从每行里透出来（与微信模块清白底同一思路），按压态仍因同一 drawable 变色可辨。
+            const val SETTINGS_CARD_ALPHA_VALUE = 45
         }
 
         fun clear(view: View?) {
@@ -1650,8 +1653,11 @@ object BackgroundApplier {
             val idName = resourceEntryName(activity, view.id)
             if (SETTINGS_PAGE_CONTAINERS.contains(idName)) {
                 clear(view)
-            } else if (!isSettingsCard(view) && isSettingsTransparentSurface(activity, view, root, idName)) {
-                clear(view)
+            } else if (!isSettingsCard(view)) {
+                if (isSettingsLightWash(activity, view) ||
+                    isSettingsTransparentSurface(activity, view, root, idName)) {
+                    clear(view)
+                }
             }
             adaptSettingsCardSurface(activity, view)
             if (view is ViewGroup) {
@@ -1659,6 +1665,25 @@ object BackgroundApplier {
                     clearSettingsPageSurfaces(activity, view.getChildAt(i), root, depth + 1)
                 }
             }
+        }
+
+        // 浅色下大面积「白色蒙版」：不是卡片、也不是控件，只是块白色/半透明白面板。
+        // 典型样本：SubSettings「在查找其他设置吗」推荐面板 #line_layout，
+        // bg=GradientDrawable #C0FFFFFF alpha=192，1130x1837 几乎半个屏，75% 白把下半页压白。
+        // 判据：面积 ≥ 屏幕 28% + 采样色接近中性 + 亮（minRGB ≥ 200）+ 有不透明度（alpha ≥ 100）。
+        private fun isSettingsLightWash(activity: Activity, view: View): Boolean {
+            val bg = view.background ?: return false
+            val metrics = activity.resources.displayMetrics
+            val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
+            if (screen <= 0L) return false
+            if (view.width.toLong() * view.height.toLong() < screen * 28L / 100L) return false
+            val color = sampleDrawableColor(bg) ?: return false
+            if (Color.alpha(color) < 100) return false
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
+            return minOf(r, g, b) >= 200
         }
 
         // 整页容器：清成透明后由模块背景接管（trace 实测这些 id 存在于设置各页）。
@@ -1696,14 +1721,18 @@ object BackgroundApplier {
             val fg = view.foreground ?: return
             if (!fg.javaClass.name.contains("CardStateDrawable")) return
             if (!isLightMode(activity)) return
-            if (view.getAdditionalInstanceField(SETTINGS_CARD_ALPHA) != null) return
             try {
-                // 只降卡片底板自身的不透明度（默认 255）→ 白卡变半透明白，背景从卡片里透上来，
-                // 而卡片轮廓、圆角、按压态全部保留。深色模式不处理，避免破坏现有正常观感。
-                val base = fg.alpha
-                view.setAdditionalInstanceField(SETTINGS_CARD_ALPHA, base)
-                fg.mutate().alpha = SETTINGS_CARD_ALPHA_VALUE
-                cardSurfaces.add(view)
+                // RecyclerView 复用列表项时会换掉 foreground 实例（新 CardStateDrawable 又是 255），
+                // 所以不能「每个 view 只处理一次」，要按 drawable 实例身份判断并在每次重扫时补降。
+                val applied = view.getAdditionalInstanceField(SETTINGS_CARD_DRAWABLE)
+                if (applied !== fg) {
+                    view.setAdditionalInstanceField(SETTINGS_CARD_ALPHA, fg.alpha)
+                    view.setAdditionalInstanceField(SETTINGS_CARD_DRAWABLE, fg)
+                    if (!cardSurfaces.contains(view)) cardSurfaces.add(view)
+                }
+                if (fg.alpha != SETTINGS_CARD_ALPHA_VALUE) {
+                    fg.mutate().alpha = SETTINGS_CARD_ALPHA_VALUE
+                }
             } catch (_: Throwable) {
             }
         }
