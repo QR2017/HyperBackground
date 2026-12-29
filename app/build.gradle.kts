@@ -3,24 +3,25 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// ## 签名（本 fork 决策）
+// ## 签名：密钥不随仓库走，由 CI 从 Secrets 注入
 //
-// 签名库随仓库一起走：`signing/hyperbackground-release.p12`，密码写在这里。
-// 与 game 仓库同一套取舍：
-//   - 用 GitHub Secrets 需要 admin 权限的 token 才能创建，CI 里只有 GITHUB_TOKEN（读不到 Secrets 管理接口），
-//     每次手工去网页配一遍，迟早会漏配、然后构建悄悄退回 debug 签名（diag1~diag5 就是这么来的，
-//     每包证书都不同，用户每次都得卸载重装、配置全丢）；
-//   - 仓库本来就是自己的，能读代码的人本来就能改代码，签名库只是同一权限级别；
-//   - 代价是仓库里有一把可签名的私钥，**不要把这个 fork 变成公开协作仓库**。
+// 本 fork 是**公开**仓库，签名库与密码都不入库。
+// CI 构建前把 `RELEASE_KEYSTORE_BASE64` 还原成文件，并导出四个环境变量：
+//   RELEASE_KEYSTORE_PATH / RELEASE_KEYSTORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD
+// 缺任何一个：release 任务直接报错，**绝不悄悄退回 debug 签名**。
+// （diag1~diag5 就是那样退回去的：每包证书都不同，用户每次都得卸载重装、配置全丢。）
 //
-// **换掉这个文件 = 换 App 身份**：Android 只允许同签名的包覆盖安装。
-// 该文件一旦发过包就不能再动，否则所有用户必须卸载重装且数据全丢。
-val forkKeystore = file("../signing/hyperbackground-release.p12")
-val releaseSigningReady = forkKeystore.isFile
-val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
-
-if (releaseRequested && !releaseSigningReady) {
-    error("Missing signing/hyperbackground-release.p12 — 仓库内签名库缺失，构建终止")
+// **换掉密钥 = 换 App 身份**：Android 只允许同签名覆盖安装，
+// 换钥后所有用户必须卸载重装且数据全丢。1.3.6 起本 fork 使用自有证书。
+val signingKeystorePath = providers.environmentVariable("RELEASE_KEYSTORE_PATH").orNull
+val signingKeystorePassword = providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD").orNull
+val signingKeyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull
+val signingKeyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull
+val signingReady = listOf(signingKeystorePath, signingKeystorePassword, signingKeyAlias, signingKeyPassword)
+    .all { !it.isNullOrBlank() }
+val releaseBuildRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+if (releaseBuildRequested && !signingReady) {
+    error("Release 构建需要 RELEASE_KEYSTORE_PATH / RELEASE_KEYSTORE_PASSWORD / RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD（CI 由 Secrets 注入）")
 }
 
 android {
@@ -31,8 +32,8 @@ android {
         applicationId = "com.ciallo.hyperbackground"
         minSdk = 33
         targetSdk = 35
-        versionCode = 95
-        versionName = "1.4.6-diag6"
+        versionCode = 96
+        versionName = "1.4.6-diag7"
         resourceConfigurations += listOf("en", "zh-rCN")
         // 本 fork：浅色遮挡诊断开关。诊断包开 true，修复验证通过后设为 false 即可下线追踪代码。
         buildConfigField("boolean", "DIAG_TRACE", "true")
@@ -50,13 +51,13 @@ android {
     }
 
     signingConfigs {
-        if (releaseSigningReady) {
+        if (signingReady) {
             create("release") {
-                storeFile = forkKeystore
+                storeFile = file(requireNotNull(signingKeystorePath))
                 storeType = "PKCS12"
-                storePassword = "hbDI54A24F7B4T423QAYBHZK"
-                keyAlias = "hyperbg"
-                keyPassword = "hbDI54A24F7B4T423QAYBHZK"
+                storePassword = requireNotNull(signingKeystorePassword)
+                keyAlias = requireNotNull(signingKeyAlias)
+                keyPassword = requireNotNull(signingKeyPassword)
             }
         }
     }
@@ -66,9 +67,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseSigningReady) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.findByName("release")
         }
         create("releaseFast") {
             initWith(getByName("release"))

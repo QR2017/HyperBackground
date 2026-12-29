@@ -9,7 +9,6 @@
 *.jks
 *.keystore
 *.p12
-!signing/*.p12
 *.pfx
 signing.properties
 local.properties
