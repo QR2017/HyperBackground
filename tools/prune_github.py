@@ -18,17 +18,17 @@ SELF_RUN = os.environ.get("SELF_RUN", "")
 API = f"https://api.github.com/repos/{REPO}"
 
 
-def call(method, path, ok=(200, 204)):
-    req = urllib.request.Request(
-        API + path,
-        method=method,
-        headers={
-            "Authorization": f"Bearer {TOKEN}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "prune-script",
-        },
-    )
+def call(method, path, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "prune-script",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             body = r.read().decode() or "{}"
@@ -94,16 +94,30 @@ def main():
           f"删除 run {deleted_run} 条、保留 {kept_run} 条。")
 
     # ---------- 4) 删除清理工作流自身 ----------
-    # 运行中的 run 删不掉自己，但删掉整个 workflow 会连带清空它的全部 run 记录。
-    # 失败无副作用，只是少清一条记录。
-    print("\n=== 4) 删除清理工作流（连带其 run 记录）===")
+    # 关键：只要 workflow 文件还在默认分支，删掉 workflow 后 GitHub 会立刻重新注册它。
+    # 所以顺序必须是「先删文件 → 再删 workflow」，否则工作流永远删不掉。
+    print("\n=== 4) 删除清理工作流 ===")
+    for path, msg in (
+        (".github/workflows/cleanup.yml", "chore: 移除一次性清理工作流"),
+        ("tools/prune_github.py", "chore: 移除一次性清理脚本"),
+    ):
+        st, info = call("GET", f"/contents/{path}?ref=main")
+        if st != 200 or not isinstance(info, dict):
+            print(f"  文件 {path} 不存在或读取失败 -> {st}")
+            continue
+        st2, body = call("DELETE", f"/contents/{path}", {
+            "message": msg,
+            "sha": info["sha"],
+            "branch": "main",
+        })
+        print(f"  删除文件 {path} -> {st2}")
+
     st, data = call("GET", "/actions/workflows?per_page=100")
     wfs = data.get("workflows", []) if isinstance(data, dict) else []
     target = [w for w in wfs if w.get("path", "").endswith("cleanup.yml")]
     for w in target:
         st2, body = call("DELETE", f"/actions/workflows/{w['id']}")
-        print(f"  删除 workflow {w['name']} (id={w['id']}) -> {st2} "
-              f"{body if st2 not in (200, 204) else ''}")
+        print(f"  删除 workflow {w['name']} (id={w['id']}) -> {st2}")
     if not target:
         print("  未找到 cleanup.yml 对应的工作流")
     return 0
