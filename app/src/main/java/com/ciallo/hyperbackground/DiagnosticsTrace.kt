@@ -892,7 +892,12 @@ internal object DiagnosticsTrace {
             // fga 是 drawable 实例自身的 alpha（不是 constantState 采样色），
             // 用来确认卡片底板是否真的被降到半透明——采样走的是 newDrawable() 副本，永远是 255。
             sb.append(" fg=").append(describe(fg))
-                .append(" fga=").append(String.format("%.2f", fg.alpha))
+                // fix5：`Drawable.getAlpha()` 返回 **Int**，用 "%.2f" 会抛
+                // IllegalFormatConversionException: f != java.lang.Integer。
+                // 这个异常在 dump() 里抛出 → 从 diag41 起**所有带 foreground 的页面（MIUIX 卡片全部走 fg）**
+                // 都变成一行 `[fail] ... f != Integer`、零 trace。这次账号/移动网络/设备互联日志里
+                // 满屏这行就是这个 bug，与「白控件」无关。除以 255f 转成 0..1。
+                .append(" fga=").append(String.format("%.2f", fg.alpha / 255f))
         }
         return sb.toString()
     }

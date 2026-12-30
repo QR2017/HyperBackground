@@ -1918,7 +1918,13 @@ object BackgroundApplier {
             } else {
                 clearPageSurfaces(activity, root, root, 0)
             }
-            if (transparentTopBar) clearActionBarSurfaces(activity, root, 0)
+            // fix5：**ActionBar 容器那层白不只在透明顶栏时才存在**。
+            // 这次 SubSettings / 账号 / 设备互联的层栈里反复出现：
+            // `ActionBarContainer#action_bar_container [1200x490] #FFE3E1DB`、
+            // `ActionBarView#action_bar [1200x346] #FFEBEAE5` —— 都在 content 宿主路径上，
+            // 而原来这条只在 transparentTopBar 才调，所以永远扫不到。
+            // 该函数只清 action bar 自己的背景与 MIUIX primaryBackground，不碰内容层，全页面安全。
+            clearActionBarSurfaces(activity, root, 0)
             observedActivity = activity
             rescanDeadline = SystemClock.uptimeMillis() + RESCAN_WINDOW_MS
             if (layoutListener == null) installLayoutRescan(root)
@@ -2027,7 +2033,7 @@ object BackgroundApplier {
                 } else {
                     clearPageSurfaces(activity, observed, observed, 0)
                 }
-                if (!cardsOnly && transparentTopBar) clearActionBarSurfaces(activity, observed, 0)
+                if (!cardsOnly) clearActionBarSurfaces(activity, observed, 0)
                 // 设置页常驻重扫：列表项与二级页内容常在 2.5 秒之后才 inflate，
                 // 只在窗口期内扫的话，后来出现的行永远处理不到——diag9~diag12 就栽在这里。
                 if (!settings && now > rescanDeadline) removeLayoutRescan()
@@ -2344,10 +2350,15 @@ object BackgroundApplier {
                     cardAdaptCount++
                     return
                 }
-                if (!fg.javaClass.name.contains("CardStateDrawable")) return
+                // fix5：**CardDrawable 与 CardStateDrawable 同族**（安全中心卡片底板用前者），
+                // 原来只认 CardStateDrawable，导致 `fg=CardDrawable` 的整排卡片一条都没摘掉。
+                // 这与 diag34 在 adaptSettingsOpaqueRowSurface 里已经写下的结论一致：
+                // 「MIUIX 自绘底板（CardDrawable / CardStateDrawable）直接按类型认定，不信采样」。
+                val cardLike = fg.javaClass.name.lowercase().let {
+                    it.contains("cardstatedrawable") || it.contains("carddrawable")
+                }
+                if (!cardLike) return
                 // diag13：直接把卡片底板摘掉，不再尝试「把它变淡」。
-                //
-                // 前四版失败的原因值得记下来：
                 //  · setAlpha —— MIUIX 自绘 drawable 不实现，空转；
                 //  · PorterDuffColorFilter(SRC_ATOP) —— 公式是「结果 alpha = 目标 alpha」，
                 //    卡片本来 255，叠再浅的白也还是 255；
