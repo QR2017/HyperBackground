@@ -1,0 +1,83 @@
+name: 清理历史 Release 与构建记录
+# 一次性清理：只保留正式版 v1.4.8 的 Release 与产出它的那次构建，其余全部删除。
+on:
+  push:
+    paths:
+      - '.github/workflows/cleanup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 删除非正式版 Release 与构建
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          KEEP_TAG: v1.4.8
+          KEEP_RUN: "52754803077"
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          API="https://api.github.com/repos/$REPO"
+          H=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+
+          echo "=== 1) Releases ==="
+          page=1
+          while :; do
+            body="$(curl -s "${H[@]}" "$API/releases?per_page=100&page=$page")"
+            n="$(printf '%s' "$body" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+            [ "$n" -eq 0 ] && break
+            # id<TAB>tag
+            printf '%s' "$body" | python3 -c '
+import json,sys
+for r in json.load(sys.stdin):
+    print(r["id"], r["tag_name"])
+' | while read -r id tag; do
+              if [ "$tag" = "$KEEP_TAG" ]; then
+                echo "保留 release $tag (id=$id)"
+                continue
+              fi
+              code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "${H[@]}" "$API/releases/$id")"
+              echo "删除 release $tag (id=$id) -> $code"
+              if [ "$code" = "204" ]; then
+                tcode="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "${H[@]}" "$API/git/refs/tags/$tag")"
+                echo "  删除 tag $tag -> $tcode"
+              fi
+            done
+            page=$((page+1))
+            [ "$page" -gt 10 ] && break
+          done
+
+          echo
+          echo "=== 2) Workflow runs ==="
+          page=1
+          while :; do
+            body="$(curl -s "${H[@]}" "$API/actions/runs?per_page=100&page=$page")"
+            n="$(printf '%s' "$body" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("workflow_runs",[])))')"
+            [ "$n" -eq 0 ] && break
+            printf '%s' "$body" | python3 -c '
+import json,sys
+for r in json.load(sys.stdin).get("workflow_runs",[]):
+    print(r["id"], r["name"], r["head_sha"][:7])
+' | while read -r id name sha; do
+              if [ "$id" = "$KEEP_RUN" ] || [ "$id" = "$SELF_RUN" ]; then
+                echo "保留 run $id ($name $sha)"
+                continue
+              fi
+              code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "${H[@]}" "$API/actions/runs/$id")"
+              echo "删除 run $id ($name $sha) -> $code"
+            done
+            page=$((page+1))
+            [ "$page" -gt 10 ] && break
+          done
+
+          echo
+          echo "=== 3) 剩余统计 ==="
+          curl -s "${H[@]}" "$API/releases?per_page=100" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("releases:",len(d),[r["tag_name"] for r in d])'
+          curl -s "${H[@]}" "$API/actions/runs?per_page=100" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("runs:",d.get("total_count"))'
