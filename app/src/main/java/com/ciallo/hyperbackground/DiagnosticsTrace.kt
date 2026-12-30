@@ -310,19 +310,55 @@ internal object DiagnosticsTrace {
         // 布局已完成、pageKey 自然不一样 ⇒ 每次快照都被「换页了」挡掉。
         // 铁证：`com.android.phone` 的 MobileNetworkSettings 有 2 条 PAGE（decor 0x0 → 1200x2608）
         // 却零 trace；`com.xiaomi.account` 的 AccountSettingsActivity 同样 3 条 PAGE 零 trace。
-        // 而 MiuiSoundSettingsActivity / PrivacySafetyActivity 能拍到的唯一原因，
-        // 是它们 schedule 时布局已经稳了。
         //
         // 根本原因是我把「证据归属」错当成了「要不要拍」。归属问题其实早就解决了：
         // trace 头部有 pageKey= 与 activity=，我自己读日志时能看出这是哪一页。
         // 诊断代码宁肯多拍几张、也不该再把证据掐掉。
+        //
+        // diag41：门拆掉了（diag40），**account / milink / phone 依旧零 trace**，
+        // 而 settings / securitycenter 正常。这说明问题不在「该不该拍」，而在
+        // 「拍了但没落盘」或「这段 lambda 压根没跑」。再猜一轮毫无意义——
+        // 现在每一步失败都写成一行结论进 ablate 文件：
+        //   `[skip] <Activity> delay=Xms <原因>` / `[fail] ... <异常>` / `[ok] ...`
+        // 下次日志就能直接指认断点，不需要我再假设。
+        val ctx = appContext()
         for (delay in SNAPSHOT_DELAYS) {
             mainHandler.postDelayed({
-                if (activity.isDestroyed) return@postDelayed
-                if (activity.window?.decorView == null) return@postDelayed
-                runCatching { dump(activity, packageName, activityName, delay) }
-                    .onFailure { HookRuntime.log("[HyperBG-trace] dump failed: $it") }
+                val why = when {
+                    activity.isDestroyed -> "destroyed"
+                    activity.window?.decorView == null -> "no-decor"
+                    else -> null
+                }
+                if (why != null) {
+                    note(ctx, "[skip] $activityName delay=${delay}ms $why")
+                    return@postDelayed
+                }
+                try {
+                    dump(activity, packageName, activityName, delay)
+                } catch (error: Throwable) {
+                    note(
+                        ctx,
+                        "[fail] $activityName delay=${delay}ms " +
+                            error.javaClass.name + ": " + error.message,
+                    )
+                }
             }, delay)
+        }
+    }
+
+    /**
+     * diag41：诊断代码自己的失败也必须留痕。
+     *
+     * 前几轮的教训：「日志里没有 trace」我一直往「没拍到」方向猜，连猜三次，
+     * 实际可能是「扫了但落了空」或「这段代码压根没跑到」。只要失败是静默的，
+     * 我就只能靠猜，而猜错的代价是用户再装一次包、再走一遍界面。
+     * 所以每一步失败都同步写进 ablate 结论文件（心跳已证明 MediaStore 通道可用）。
+     */
+    private fun note(ctx: Context?, text: String) {
+        HookRuntime.log("[HyperBG-trace] $text")
+        val c = ctx ?: return
+        kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-note") {
+            runCatching { appendCompact(c, text + "\n") }
         }
     }
 
@@ -515,10 +551,21 @@ internal object DiagnosticsTrace {
             appendLine(lines.joinToString("\n"))
             appendLine("===== end section =====")
         }
-        // 写盘走 su，可能阻塞，放后台线程
+        // 写盘走 su，可能阻塞，放后台线程。
+        // diag41：**写失败也要出声**。前几轮「PAGE 有、trace 没有」一直被我当成「没拍到」，
+        // 其实还可能是「拍了但没落盘」（MediaStore 失败、文件被同名覆盖、缓冲区丢了）。
+        // 以后写失败会直接写进 ablate 结论文件，下次一看就知道断在哪一步。
         kotlin.concurrent.thread(start = true, isDaemon = true, name = "hyperbg-trace-w") {
-            runCatching { appendSection(activity, body) }
-                .onFailure { HookRuntime.log("[HyperBG-trace] write failed: $it") }
+            try {
+                val ok = appendSection(activity, body)
+                if (!ok) note(appContext(), "[fail] write $activityName delay=${delay}ms appendSection=false")
+            } catch (error: Throwable) {
+                note(
+                    appContext(),
+                    "[fail] write $activityName delay=${delay}ms " +
+                        error.javaClass.name + ": " + error.message,
+                )
+            }
         }
         // 同一时刻抓一次真实像素，和视图树配对看：树说不白、屏幕白 = 白来自背后的合成。
         runCatching { dumpPixels(activity, packageName, activityName, delay, collectSamplePoints(activity)) }
