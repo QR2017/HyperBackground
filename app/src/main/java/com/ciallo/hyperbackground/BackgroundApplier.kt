@@ -339,16 +339,26 @@ object BackgroundApplier {
         if (screen <= 0L) return false
         val screenW = metrics.widthPixels
         if (screenW <= 0 || view.width < screenW * 0.30f) return false
-        val minAreaPercent =
+        val areaPercent = view.width.toLong() * view.height.toLong() * 100L / screen
+        // 不透明白面板：设置包 28%（那边行/面板密度高，降门槛会误清正常面板），其它设置类包 18%。
+        val opaqueMinArea =
             if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) 28L else 18L
-        if (view.width.toLong() * view.height.toLong() < screen * minAreaPercent / 100L) return false
+        // fix7：**半透明白蒙版按更低门槛认。**
+        // 实测样本（fix6 日志反复出现）：「我的设备」页
+        // `LinearLayout#device_basic_layout [1128x608] bg=GradientDrawable #C0FFFFFF alpha=192`，
+        // 面积 21.9%，够不到设置包的 28%，于是整块 75% 白一直盖在背景图上。
+        // 依据：半透明白是**蒙版**不是控件——控件要让内容看得清，不会铺 75% 的白。
+        val translucentMinArea = 14L
+        if (areaPercent < translucentMinArea) return false
         val color = sampleWashColor(bg) ?: return false
-        if (Color.alpha(color) < 100) return false
+        val bgAlpha = Color.alpha(color)
+        if (bgAlpha < 100) return false
         val r = Color.red(color)
         val g = Color.green(color)
         val b = Color.blue(color)
         if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
-        return minOf(r, g, b) >= 200
+        if (minOf(r, g, b) < 200) return false
+        return areaPercent >= if (bgAlpha < 255) translucentMinArea else opaqueMinArea
     }
 
     // 待下一帧重查的 view（首次 bind 时宽高为 0），同时充当去重标记。
@@ -2345,10 +2355,24 @@ object BackgroundApplier {
                 if (isSettingsLightWash(activity, view) ||
                     isSettingsTransparentSurface(activity, view, root, idName)) {
                     clear(view)
-                } else {
-                    // diag23：条目自身的不透明白背景（CardView#view_corner 等）在这里降成半透明。
-                    adaptSettingsOpaqueRowSurface(activity, view)
                 }
+            }
+            // fix7：**卡片通道与行背景通道原来互斥，白底两头漏。**
+            //
+            // fix6 日志实测（安全中心 PermissionUsageRecordActivity、账号、设置二级页）：
+            // 同一批 `HyperCellLayout [1128x215]` 里，`fg=CardStateDrawable` 的行会被
+            // `isSettingsCard()` 判为卡片 → 走进 `adaptSettingsCardSurface` 摘掉前景白，
+            // 但**同一行的 `bg=StateListDrawable argb=#FFFFFFFF alpha=255 opaque=true` 没人管**，
+            // 因为唯一的 bg 处理入口 `adaptSettingsOpaqueRowSurface` 写在 `else if` 分支里，
+            // 卡片分支根本走不到。于是摘了前景白，背景纯白还在，页面上依旧是白条。
+            // 末帧残留为此：securitycenter 12 个、account 5~7 个纯白 HyperCellLayout。
+            //
+            // 修法：bg 通道**无条件**跑，与前景通道解耦 —— 两者处理的是不同图层，
+            // 本来就不该互斥。`adaptSettingsOpaqueRowSurface` 内部自带
+            // 「已包过就跳过」（bgWrappedViews 去重）与「非浅色模式不碰」两道门，
+            // 重复调用是安全的。
+            if (!SETTINGS_PAGE_CONTAINERS.contains(idName)) {
+                adaptSettingsOpaqueRowSurface(activity, view)
             }
             adaptSettingsCardSurface(activity, view)
             if (view is ViewGroup) {
