@@ -305,11 +305,18 @@ object BackgroundApplier {
                 }
                 return
             }
-            if (!isSettingsWashSurface(activity, view)) return
-            // 复用所在层的清扫会话：它已经负责记录原背景，restore() 时能整体还原。
             val session = (activity.getAdditionalInstanceField(GLOBAL_SESSION) as? LayerSession)
                 ?: (activity.getAdditionalInstanceField(HOME_SESSION) as? LayerSession)
                 ?: return
+            if (!isSettingsWashSurface(activity, view)) {
+                // fix9：**整页级白面板走 wash 通道，列表行走行背景通道。**
+                // RecyclerView 换行/滚动重绑时 setBackground 会逐行触发，而 1128x215 的行
+                // 面积只有 7.7%，永远过不了 wash 判据（14% 起）→ 换行后每张卡片先白一帧，
+                // 200ms 后布局回扫才补上。用户看到的就是「滑动时列表白一下」。
+                // 这里直接复用行背景通道（自带浅色门、尺寸门、去重），把窗口压到 0。
+                session.wrapRowSurface(activity, view)
+                return
+            }
             session.clear(view)
             bgHookClearCount++
             view.invalidate()
@@ -1191,6 +1198,17 @@ object BackgroundApplier {
         }
 
         if (BackgroundContract.PACKAGE_PHONE == packageName) {
+            // fix9：**移动网络页此前被这条 `contains("setting")` 通配整包跳过 ——
+            // 页面根本没有任何背景**（fix8 日志：com.android.phone 只有 31 条 PAGE，零条 trace/WHITE，
+            // 说明 applyGlobal 在 shouldSkipGlobal 就 return 了）。白控件直接压在窗口灰底上，
+            // 用户看到的「移动网络页面的控件发白」就是它。
+            // 只放行移动网络这一族（含 SIM / 网络模式），通话设置等仍保持原生不动。
+            val pn = className.lowercase()
+            if (pn.contains("mobilenetwork") || pn.contains("networkmode") ||
+                pn.contains("simsetting")
+            ) {
+                return false
+            }
             return !matchesPhoneSettings(className)
         }
 
@@ -1362,6 +1380,12 @@ object BackgroundApplier {
             || n.contains("themepreference")
             || n.contains("themeabout")
             || n.endsWith(".activity.themetabactivity")
+            // fix9：**在线主题页（ThemeResourceProxyTabActivity）此前完全没有背景**。
+            // fix8 日志直接证据：该页 `layerState=no-session`，整页只有窗口底色 #FFF3F3F3，
+            // 50/89 采样点全是灰白 —— 不是「白色控件挡着」，是这一段 return true 把它整页跳过了。
+            // 卡点：类名是 themeresourceproxytabactivity，既不含 .settings.，也不以
+            // .activity.themetabactivity 结尾，上面所有 token 一条都不命中。
+            || n.contains("themeresourceproxy")
             || n.contains("themeandwallpaper")
             || n.contains("wallpapersettings")
             || n.contains("wallpapersubsetting")
@@ -2467,8 +2491,14 @@ object BackgroundApplier {
             val miuixOpaqueCard = bg.javaClass.name.lowercase().let {
                 it.contains("carddrawable") || it.contains("cardstatedrawable")
             }
+            // fix9：**HyperCellLayout 本身也是 MIUIX 白卡片容器**，必须按类型认定。
+            // fix8 日志（权限使用记录 PermissionUsageRecordActivity）实测：滚动换行后新绑上来的
+            // `HyperCellLayout [1128x215] bg=StateListDrawable argb=#FFFFFFFF alpha=255 opaque=true`
+            // 采样拿不到白（StateListDrawable 不指定 state 时画不出当前项）→ 走不到下面的降透明，
+            // 于是滚动时每一行新卡片都是纯白，这就是用户说的「滑动列表异常」。
             val knownWhiteCard = miuixOpaqueCard ||
-                KNOWN_WHITE_CARD_IDS.contains(idName) || cls.contains("cardview")
+                KNOWN_WHITE_CARD_IDS.contains(idName) || cls.contains("cardview") ||
+                cls.contains("hypercell")
             if (!knownWhiteCard) {
                 val color = sampleDrawableColor(bg) ?: return
                 if (Color.alpha(color) != 255) return
@@ -2489,6 +2519,11 @@ object BackgroundApplier {
                 if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
             }
             view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
+        }
+
+        /** fix9：供 onSettingsViewBackgroundChanged 调用 —— RecyclerView 重绑时立即降透明。 */
+        fun wrapRowSurface(activity: Activity, view: View) {
+            adaptSettingsOpaqueRowSurface(activity, view)
         }
 
         // MIUIX 已知的「不透明白卡片容器」：采样不可靠，直接按名字认定。
@@ -2545,6 +2580,9 @@ object BackgroundApplier {
                 //
                 // 摘掉 foreground 后这层无论内部怎么混合都不再绘制，白必然消失。
                 // 代价：按下态高亮一起没了；文字颜色由 TextColorOverride 负责，不受影响。
+                // fix9 回退说明：试过「不摘 fg、只降透明度以保留卡片轮廓」，但那条改动会
+                // 同时作用在已经修好的所有设置页上（用户 15:37 明确「大部分设置页都 OK 了」），
+                // 风险大于收益，先退回已验证的「摘除底板」。控制消失类问题另行取证。
                 if (!cardSurfaces.contains(view)) {
                     view.setAdditionalInstanceField(SETTINGS_CARD_ORIGINAL, fg)
                     cardSurfaces.add(view)
