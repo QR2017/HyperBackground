@@ -91,7 +91,7 @@ private class AlphaForegroundDrawable(
 }
 
 object BackgroundApplier {
-    // ---- 诊断计数（供 DiagnosticsTrace 读取，回答「代码到底跑到没有」）----
+    // ---- 运行计数（排障用，仅 debug 构建可见）----
     @Volatile private var cardAdaptCount = 0
     @Volatile private var surfaceClearCount = 0
     @Volatile private var lastSkipReason = ""

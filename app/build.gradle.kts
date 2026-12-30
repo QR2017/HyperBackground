@@ -35,8 +35,6 @@ android {
         versionCode = 152
         versionName = "1.4.8"
         resourceConfigurations += listOf("en", "zh-rCN")
-        // 本 fork：浅色遮挡诊断开关。诊断包开 true，修复验证通过后设为 false 即可下线追踪代码。
-        buildConfigField("boolean", "DIAG_TRACE", "false")
     }
 
     buildFeatures {

@@ -91,13 +91,6 @@ class HookEntry : XposedModule() {
         SettingsThemeOverride.install(packageName)
         TextColorOverride.installIfEnabled()
 
-        // 本 fork：浅色遮挡诊断追踪（默认开启，可在模块设置里关闭）。
-        // 只在 debug 诊断包中启用；正式修复上线后可整体移除。
-        if (BuildConfig.DIAG_TRACE) {
-            runCatching { DiagnosticsTrace.install() }
-                .onFailure { HookRuntime.log("[HyperBG-trace] install failed: $it") }
-        }
-
         if (settings) {
             // 「配置」栏目 - 设置页软件入口：往设置首页 Header 列表插入模块条目。
             SettingsHomeEntryHook.install(classLoader)
