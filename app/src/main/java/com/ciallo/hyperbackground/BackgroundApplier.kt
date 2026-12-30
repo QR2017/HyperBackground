@@ -121,6 +121,11 @@ object BackgroundApplier {
     // 下一份日志直接给出答案。
     @Volatile private var pillMissCount = 0
     @Volatile private var lastPillMiss = "?"
+    // fix18：**`rowWrapLog` 是会被循环清空的，命中记录一条也活不下来。**
+    // fix16 日志里 `pillTest=1 pillHit=1` 确实命中过一次，但 `rowBg=` 里连一个 `pill:` 都没有 ——
+    // 因为 rowWrapLog 超过 900 字就 setLength(0)，候选行把命中行挤没了。
+    // 命中记录单独存，只留最近 16 条，永不被候选行冲掉。
+    private val pillHitLog = ArrayList<String>()
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -134,6 +139,7 @@ object BackgroundApplier {
             "winFixed=$windowNormalizedCount " +
             "pillTest=$pillTriedCount pillHit=$pillHitCount " +
             "pillMiss=$pillMissCount lastMiss=$lastPillMiss " +
+            (if (pillHitLog.isEmpty()) "" else "\npillLog=" + pillHitLog.joinToString(" | ")) +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -2712,6 +2718,18 @@ object BackgroundApplier {
             val bgClsName = bg.javaClass.name.lowercase()
             val decorCandidate = bgClsName.contains("gradientdrawable") ||
                 bgClsName.contains("smoothcontainer")
+            // fix18：**SIM 能力月卡不是“整行宽”，而 40% 门槛把它挡在门外。**
+            //
+            // fix16 日志（移动网络）两颗 sim 同时在场：
+            //  · `RatioSimImageView#sim1 [84,1451 516x96] bg=SmoothContainerDrawable #6BFFFFFF` —— 516/1200=43%，
+            //    勉强过门槛，包壳后屏上已不是纯白；
+            //  · `RatioSimImageView#no_default [344x96] c=#FFFFFFFF bg=SmoothContainerDrawable` —— 344/1200=28.7%，
+            //    **永远进不来**，这就是用户说“两颗 SIM 卡控件都不行”里没被处理的那颗。
+            //
+            // 这里只对「非 ViewGroup + SmoothContainerDrawable」这一类放宽到 22% 屏宽：
+            // MIUIX 的按钮底板是 GradientDrawable，这条不会把按钮拉进来；
+            // 而有子 View 的容器在下面依旧会被 `childCount > 0` 挡住。
+            val narrowDecorPill = view !is ViewGroup && bgClsName.contains("smoothcontainer")
             val screenW0 = activity.resources.displayMetrics.widthPixels
             // 只记录「有那么宽的」候选，否则每个按钮都会写一行，日志被垃圾撑爆。
             if (decorCandidate && screenW0 > 0 && view.width >= (screenW0 * 0.20f).toInt()) {
@@ -2732,8 +2750,12 @@ object BackgroundApplier {
             if (screenW <= 0) return false
             // fix13：宽度门槛 35% → 40%（移动网络 SIM 能力条 516/1200 = 43% 才勉强够）；
             // 高度 40~240（个性化「更多免费主题」长条 149、SIM 条 96）。
-            if (view.width < (screenW * 0.40f).toInt()) {
-                return pillMiss(view, "narrow ${view.width}/${(screenW * 0.40f).toInt()}")
+            // fix18：**`no_default` 不是「整行宽」，而是 344/1200 = 28.7%，被 40% 门槛永远挡外面。**
+            // 它和 `sim1` 是同一个控件的两种状态（有卡 / 无卡），只对「非 ViewGroup +
+            // SmoothContainerDrawable」这一类放宽到 22%，按钮（GradientDrawable）不受影响。
+            val minWidth = if (narrowDecorPill) (screenW * 0.22f).toInt() else (screenW * 0.40f).toInt()
+            if (view.width < minWidth) {
+                return pillMiss(view, "narrow ${view.width}/$minWidth")
             }
             if (view.height < 60 || view.height > 240) {
                 return pillMiss(view, "height ${view.height}")
@@ -2786,15 +2808,30 @@ object BackgroundApplier {
             BackgroundApplier.whiteRowWrapCount++
             BackgroundApplier.pillHitCount++
             val alpha = if (color != null) Color.alpha(color) else -1
-            BackgroundApplier.rowWrapLog.append("pill:")
-                .append(view.javaClass.name.substringAfterLast('.'))
-                .append('#').append(resourceEntryName(activity, view.id))
-                .append('[').append(view.width).append('x').append(view.height).append(']')
-                .append(" a=").append(alpha)
-                .append(if (translucentWhite) "" else " byType")
-                .append(" bg=").append(bg.javaClass.name.substringAfterLast('.'))
-                .append('\n')
-            if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
+            // fix18：**命中记录单独存，不只写 rowWrapLog。**
+            // rowWrapLog 超 900 字就 setLength(0)，候选行会把命中行冲掉（fix16 就是这样：
+            // `pillTest=1 pillHit=1` 确实命中过，但 rowBg= 里一个 `pill:` 都没有）。
+            val hit = "pill:" + view.javaClass.name.substringAfterLast('.') +
+                '#' + resourceEntryName(activity, view.id) +
+                "[${view.width}x${view.height}] a=$alpha" +
+                (if (translucentWhite) "" else " byType") +
+                " bg=" + bg.javaClass.name.substringAfterLast('.')
+            synchronized(BackgroundApplier.pillHitLog) {
+                if (BackgroundApplier.pillHitLog.size >= 16) BackgroundApplier.pillHitLog.removeAt(0)
+                BackgroundApplier.pillHitLog.add(hit)
+            }
+            // fix18：**SIM 能力条直接摘底，不再包壳。**
+            //
+            // fix14 已把 `sim1` 包成 7% 壳，但屏幕仍是纯 `#FFFFFFFF`；而同一张卡片里
+            // 另一行 (`sim1 bg=null`) 是正常的 `#FFDBDBDB`。包壳并不能把 25% 白降到 0，
+            // 而这两条本身是**装饰性药丸底**（信号格 / 运营商名的背板），不是控件必需的不透明底，
+            // 直接摘掉才能真变透明。
+            // 只对「非 ViewGroup + SmoothContainerDrawable + 宽≥22% 屏宽 + 高 60~240」这一小类生效，
+            // 按钮（GradientDrawable）与卡片容器（ViewGroup）都不进这条。
+            if (narrowDecorPill) {
+                clear(view)
+                return true
+            }
             view.background = AlphaForegroundDrawable(bg, SETTINGS_PILL_BG_LAYER_ALPHA)
             // fix14：**胶囊本体自己在 onDraw 里又铺一层不透明白。**
             //
@@ -2803,7 +2840,17 @@ object BackgroundApplier {
             // 42% 白叠在浅灰底图上最多到 #EA，到不了 FF，说明白是控件自己画的，且盖在我们包壳的 background 之上。
             // 只挂厂商子类（RatioSimImageView）自己的 onDraw，不碰 android.widget.ImageView：
             // 后者是全进程每帧的共用方法，1 核机器上代价不可接受。
-            if (knownDecorType) SelfDrawnSurfaceSuppressor.suppressOwnDrawOnly(view)
+            // fix18：**这条实测没挂上。** fix16 日志里 `OWN:` 登记为空——
+            // RatioSimImageView 的继承链（含 androidx）上一层都没自己声明 onDraw，
+            // 函数返回 false 且不报错，于是这条通道一直在空转。
+            // 现在把结果写进命中记录，下份日志能直接看出是“没挂上”还是“挂了没用”。
+            if (knownDecorType) {
+                val ok = SelfDrawnSurfaceSuppressor.suppressOwnDrawOnly(view)
+                synchronized(BackgroundApplier.pillHitLog) {
+                    if (BackgroundApplier.pillHitLog.size >= 16) BackgroundApplier.pillHitLog.removeAt(0)
+                    BackgroundApplier.pillHitLog.add("own=" + if (ok) "ok" else "MISS")
+                }
+            }
             return true
         }
 
