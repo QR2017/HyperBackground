@@ -2696,8 +2696,16 @@ object BackgroundApplier {
             // 但 60/255 = 23.5% 白叠在 60% 背景图上，合成出来仍是 `#FFE7E1E8` 这种「看着像白底」的浅色，
             // 三行铃声整块发白 —— 用户说的「铃声还是白底」就是这个壳本身。
             // 大卡片（高 ≥ 240）说明是内容区而不是细行，白壳压到 34（13.3%）仍保留轮廓，背景图透出更多。
+            //
+            // fix20：**阈值 240 把「话费信息」卡分错了。**
+            // fix19 日志（移动网络）实测同一页两种卡：
+            //  · `HyperCellLayout [1128x262]` → 大卡片通道（20 / 7.8%），屏上 `#FFF2DED5`（mn 212~224）；
+            //  · `HyperCellLayout [1128x208]` → **行通道（42 / 16.5%）**，屏上 `#FFF2DDD5`（mn 206~213）——
+            //    208 差 32 像素没过 240，用错了档位，于是「SIM 卡下面的话费信息还是白的」。
+            // 实测卡片高度只有 167 / 208 / 262 / 568 这几档，分界在 180：
+            // 167 是细行（保留 42），208 起的都是内容卡（用 20）。
             val layerAlpha =
-                if (view.height >= 240) SETTINGS_CARD_BG_LAYER_ALPHA else SETTINGS_ROW_BG_LAYER_ALPHA
+                if (view.height >= 180) SETTINGS_CARD_BG_LAYER_ALPHA else SETTINGS_ROW_BG_LAYER_ALPHA
             view.background = AlphaForegroundDrawable(bg, layerAlpha)
             // fix13：**包了壳还是纯白的行，白在它自己的 onDraw 里。**
             //
