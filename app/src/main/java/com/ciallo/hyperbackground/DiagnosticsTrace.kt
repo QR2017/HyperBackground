@@ -284,6 +284,11 @@ internal object DiagnosticsTrace {
         ledger(activity)
         if (activity.isDestroyed) return
         val sig = quickSignature(activity)
+        // diag39：换页判定改用 pageKey（Fragment + 文字，**不含尺寸**）。
+        // diag38 的日志证明我自己新加的「签名变了就不拍」把页面全挡掉了：
+        // schedule() 在 decor=0x0（刚 resume 还没布局）时执行，尺寸 0x0 进了签名，
+        // 400ms 后变 1200x2608 ⇒ 永远"变页"⇒ 四个包只有 PAGE 行、零 trace。
+        val key = pageKey(activity)
         // diag30：删掉 `if (lastSignature[activity] == sig) return` 这个静默门。
         // 它配合旧版「只按文字取签名」，让同一 Activity 内换页的签名全是空串，
         // 第二页起一律被当成重复直接 return —— 这就是连续几份日志只有第一页的真因。
@@ -300,10 +305,14 @@ internal object DiagnosticsTrace {
         val activityName = activity.javaClass.name
         for (delay in SNAPSHOT_DELAYS) {
             mainHandler.postDelayed({
-                // 页面已经换走（签名变了）就不再拍：否则这份快照会被误读成新页的证据。
+                // 页面已经换走（pageKey 变了）就不再拍，避免旧页快照挂到新页名下。
+                // 用 pageKey 而不是尺寸签名：0x0 → 1200x2608 是布局完成，不是换页。
                 if (activity.isDestroyed) return@postDelayed
                 if (activity.window?.decorView == null) return@postDelayed
-                if (quickSignature(activity) != sig) return@postDelayed
+                if (key.isNotEmpty()) {
+                    val nowKey = pageKey(activity)
+                    if (nowKey.isNotEmpty() && nowKey != key) return@postDelayed
+                }
                 runCatching { dump(activity, packageName, activityName, delay) }
                     .onFailure { HookRuntime.log("[HyperBG-trace] dump failed: $it") }
             }, delay)
@@ -332,7 +341,9 @@ internal object DiagnosticsTrace {
             val now = SystemClock.uptimeMillis()
             if (now - lastWatchAt < 800L) return@OnGlobalLayoutListener
             lastWatchAt = now
-            if (isFinishing(activity)) return@OnGlobalLayoutListener
+            // diag39：这里原先是 isFinishing —— 与 dump 同一个毛病：切页瞬间旧 Activity
+            // 正在 finish，但新页已经画好了，那正是最该拍的一刻。
+            if (activity.isDestroyed) return@OnGlobalLayoutListener
             if (!enabled()) return@OnGlobalLayoutListener
             val sig = quickSignature(activity)
             if (lastSignature[activity] != sig) schedule(activity)
@@ -351,6 +362,40 @@ internal object DiagnosticsTrace {
      * 页面内容签名：取若干条短文本拼起来。
      * 设置页面的标题、条目文案各不相同，足够区分「列表页 / 二级页 / 弹窗」。
      */
+    /**
+     * 页面身份（diag39）：**不含尺寸**，只看 Fragment 名 + 可见文字。
+     *
+     * diag38 的日志暴露了上一个修法自己造成的门：`schedule()` 常在 `decor=0x0`
+     * （刚 resume、还没布局）时跑，`quickSignature()` 把 `0x0` 写进了签名；
+     * 到 400ms 页面已是 `1200x2608`，签名自然不同 ⇒ 我自己加的「签名变了就不拍」
+     * 把**每一个刚从 0x0 起步的页面全部挡掉**。
+     * 铁证：settings / account / milink / misettings 四份日志都只有 PAGE 行、零 trace，
+     * 而 securitycenter 只在「PAGE 已经是 1200x2608」之后才有 trace。
+     *
+     * 现在换页判定只看 Fragment 名 + 文字；两者都为空（页面还没 inflate）时返回空串，
+     * 调用方会把空串当成「不判」，一律放行。
+     */
+    private fun pageKey(activity: Activity): String {
+        val root = activity.window?.decorView as? ViewGroup ?: return ""
+        val text = StringBuilder()
+        var visited = 0
+        fun walk(view: View, depth: Int) {
+            if (visited >= 400 || text.length >= 400) return
+            visited++
+            if (view is TextView) {
+                val t = view.text?.toString()?.trim()
+                if (!t.isNullOrEmpty()) text.append(t.replace('\n', ' ').take(24)).append('|')
+            }
+            if (view is ViewGroup && depth < 16) {
+                for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
+            }
+        }
+        runCatching { walk(root, 0) }
+        val frags = fragmentNames(activity)
+        if (text.isEmpty() && frags.isEmpty()) return ""
+        return frags + "#" + text
+    }
+
     private fun quickSignature(activity: Activity): String {
         val root = activity.window?.decorView as? ViewGroup ?: return "?"
         val sb = StringBuilder()
@@ -432,6 +477,9 @@ internal object DiagnosticsTrace {
         lines.add("uiModeNight=${config.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES}")
         lines.add("themeMode=${readThemeMode(activity)}")
+        // diag39：把页面身份写进 trace。设置类 app 所有二级页共用 SubSettings，
+        // 光看 activity= 无法确认拍到的是哪一页。
+        lines.add("pageKey=${pageKey(activity).take(160)}")
         lines.add("bgConfig=${readBackgroundConfig()}")
         lines.add("screen=${activity.resources.displayMetrics.widthPixels}x" +
             "${activity.resources.displayMetrics.heightPixels} density=${activity.resources.displayMetrics.density}")
