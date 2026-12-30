@@ -7,6 +7,7 @@
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -92,6 +93,18 @@ def main():
     print(f"runs 总数: {data.get('total_count') if isinstance(data, dict) else '?'}")
     print(f"\n本次删除 release {deleted_rel} 个、保留 {kept_rel} 个；"
           f"删除 run {deleted_run} 条、保留 {kept_run} 条。")
+
+    # ---------- 4) 删除本次运行自身 ----------
+    # GitHub 不保证能删 in_progress 的 run，成功则列表彻底干净；失败无副作用。
+    if SELF_RUN:
+        print(f"\n=== 4) 尝试删除本次运行自身 {SELF_RUN} ===")
+        for attempt in range(3):
+            time.sleep(3)
+            st, body = call("DELETE", f"/actions/runs/{SELF_RUN}")
+            print(f"  第 {attempt + 1} 次 -> {st} {body if st != 204 else ''}")
+            if st == 204:
+                print("  已删除，请手动刷新 Actions 列表确认。")
+                break
     return 0
 
 
