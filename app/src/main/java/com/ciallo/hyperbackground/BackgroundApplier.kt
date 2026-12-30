@@ -377,8 +377,19 @@ object BackgroundApplier {
         // `LinearLayout#device_basic_layout [1128x608] bg=GradientDrawable #C0FFFFFF alpha=192`，
         // 面积 21.9%，够不到设置包的 28%，于是整块 75% 白一直盖在背景图上。
         // 依据：半透明白是**蒙版**不是控件——控件要让内容看得清，不会铺 75% 的白。
+        // fix11：**贴近整屏宽的矮白条也要算。**
+        // fix10 日志（系统个性化 PersonalizeActivity）末帧唯一一条整屏宽纯白：
+        // `WHITE #FFF5F4F3 View#time_accessibility_overlay [1200x313]`，
+        // 宽 1200 = 100% 屏宽（过得了 30% 门槛），但面积只有 12.0%，
+        // 既低于 translucentMinArea=14%、也低于主题包的 opaqueMinArea=18% → 两道同时漏。
+        // 控件不会横跨整屏铺一层白，这类「宽而矮」的横条按更低面积门槛认（10%）。
+        val wideShort = view.width >= (screenW * 0.95f).toInt() && view.height >= 200
         val translucentMinArea = 14L
-        val minArea = if (narrowTall) 4L else translucentMinArea
+        val minArea = when {
+            narrowTall -> 4L
+            wideShort -> 10L
+            else -> translucentMinArea
+        }
         if (areaPercent < minArea) return false
         val color = sampleWashColor(bg) ?: return false
         val bgAlpha = Color.alpha(color)
@@ -388,8 +399,12 @@ object BackgroundApplier {
         val b = Color.blue(color)
         if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
         if (minOf(r, g, b) < 200) return false
-        return areaPercent >= if (narrowTall) minArea
-        else if (bgAlpha < 255) translucentMinArea else opaqueMinArea
+        val effectiveMin = when {
+            narrowTall || wideShort -> minArea
+            bgAlpha < 255 -> translucentMinArea
+            else -> opaqueMinArea
+        }
+        return areaPercent >= effectiveMin
     }
 
     // 待下一帧重查的 view（首次 bind 时宽高为 0），同时充当去重标记。
