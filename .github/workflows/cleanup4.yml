@@ -1,0 +1,27 @@
+name: 最终清理
+on:
+  push:
+    paths:
+      - '.github/workflows/cleanup4.yml'
+      - 'tools/prune4.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出
+        uses: actions/checkout@v5
+
+      - name: 最终清理
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          KEEP_RUN: "52754803077"
+          SELF_RUN: ${{ github.run_id }}
+        run: python3 tools/prune4.py
