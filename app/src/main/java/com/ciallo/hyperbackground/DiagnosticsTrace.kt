@@ -123,6 +123,57 @@ internal object DiagnosticsTrace {
     /** 同一个页面（内容签名）最多记几次，避免滚动/动态文案把日志刷爆。 */
     private const val MAX_ROUNDS_PER_SIGNATURE = 4
 
+    /**
+     * 诊断白名单（2026-12-30 用户要求：已经改好的界面不要再输出 log）。
+     *
+     * 之前是无条件 dump 每个注入到的页面，好处是「页面有没有被看到」永远不会缺证据，
+     * 代价是设置首页 / 安全中心 / 主题壁纸 / 应用信息这些已经修好的页面反复刷屏，
+     * 用户每次回传都要在几十段里找那一页。
+     *
+     * 现在只有下列界面产出日志：
+     * 小米账号 / 我的设备 / 移动网络 / 设备互联 / 通知与状态栏 / 桌面 / 声音与触感 / 隐私与安全 / 小米澎湃AI。
+     * 判据两层：① 整包命中（桌面、小米设置、设备互联服务、账号、电话）；
+     * ② 包内按 Activity 全名 + 当前 Fragment 类名做大小写不敏感子串匹配。
+     * 设置首页（MiuiSettings + SettingsFragment）不命中任何 token，自然不出日志。
+     */
+    private val WATCHED_PACKAGES = setOf(
+        "com.miui.home",        // 桌面
+        "com.xiaomi.misettings", // 小米设置：移动网络 / 设备互联 / 通知与状态栏
+        "com.milink.service",   // 设备互联
+        "com.xiaomi.account",   // 小米账号
+        "com.android.phone",    // 移动网络运营商
+    )
+
+    private val WATCHED_PAGE_TOKENS = listOf(
+        // 小米账号
+        "account",
+        // 我的设备
+        "mydevice", "deviceinfo", "devicefragment", "devicedashboard",
+        // 移动网络
+        "mobilenetwork", "simsettings", "simcard", "networkmode", "mobilenet",
+        // 设备互联
+        "interconnect", "crossdevice", "milink", "devicelink",
+        // 通知与状态栏
+        "notification", "statusbar", "statusbaricon",
+        // 桌面
+        "launcher", "desktop", "homepage",
+        // 声音与触感
+        "sound", "haptic", "vibrat",
+        // 隐私与安全
+        "privacy",
+        // 小米澎湃AI
+        "hyperai", "superassistant", "aiassistant", "xiaoi", "aihome",
+    )
+
+    /** 当前页面是否在诊断白名单内（大小写不敏感）。 */
+    private fun isWatchedPage(activity: Activity): Boolean = try {
+        if (activity.packageName in WATCHED_PACKAGES) return true
+        val names = activity.javaClass.name + "|" + fragmentNames(activity)
+        WATCHED_PAGE_TOKENS.any { names.contains(it, ignoreCase = true) }
+    } catch (_: Throwable) {
+        false
+    }
+
     private var installed = false
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -215,6 +266,9 @@ internal object DiagnosticsTrace {
 
     private fun schedule(activity: Activity) {
         if (!enabled()) return
+        // 2026-12-30：只诊断用户点名的界面。已改好的页面（设置首页 / 安全中心 / 主题壁纸 /
+        // 应用信息等）连账本行都不写，日志里只剩待修的页，不用再翻。
+        if (!isWatchedPage(activity)) return
         // 无条件记账：这一行不参与任何去重，只要代码看到过这一页就一定留下痕迹。
         // 有了它，「日志里没有应用设置」就只能有两种解释：页面没打开，或记账代码没跑到，
         // 不再是我靠层栈形状去猜（前几版猜错过）。
