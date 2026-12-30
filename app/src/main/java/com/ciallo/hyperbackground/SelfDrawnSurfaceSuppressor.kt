@@ -37,8 +37,26 @@ internal object SelfDrawnSurfaceSuppressor {
     /** 已 hook 的方法签名，避免同一方法被反复挂钩子。 */
     private val hookedMethods = HashSet<String>()
 
-    /** 登记过的自绘行容器（诊断用，最多留 8 条）。 */
+    /** 登记过的自绘行/整屏容器（诊断用，最多留 16 条）。 */
     private val registeredRows = ArrayList<String>()
+
+    /**
+     * 整屏级「自己画白底」的容器类名线索。
+     *
+     * diag32 的主题壁纸日志（PersonalizeActivity）把白底锁到了这一层：
+     * `#content → #root_container → RecommendListView → SpringBackLayout#refreshLayout
+     *  → ChildScrollSupportRecyclerView#recyclerView` 一路全部采样为纯 `#FFFFFFFF`，
+     * 而这几个节点在视图树里 `bg=null / fg=null`。
+     * 数学上 0.6 透明度的图叠在 `#FFF3F3F3` 窗底上最亮只到 `#FAFAFA`，**到不了 FF**，
+     * 所以白只能是它们自己 onDraw 里铺的（MIUI 的整屏列表底板）。
+     *
+     * 这几个类都是 1200x2608 整屏，被行级判据的「高度 80~700」窗口排除，diag32 没登记到。
+     */
+    private val FULLSCREEN_WHITE_HINTS = listOf(
+        "recommendlistview",
+        "springbacklayout",
+        "childscrollsupportrecyclerview",
+    )
 
     @Volatile
     var suppressedTargets = 0
@@ -86,7 +104,37 @@ internal object SelfDrawnSurfaceSuppressor {
         // 不要再叠加行级 onDraw 抑制（那会把卡片轮廓和按压态一起抹掉）。
         // 行级抑制只给安全中心 / 主题壁纸这类「没有可剥装饰器」的同型页面用。
         if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) return false
-        return isSelfDrawnRow(activity, view)
+        return isSelfDrawnRow(activity, view) || isSelfDrawnFullScreenContainer(activity, view)
+    }
+
+    /**
+     * 「自己画白底的整屏容器」。
+     *
+     * 判据同样收得很紧，只为了打中主题壁纸那一类（diag32 实测）而不再外扩：
+     *  · 必须是 ViewGroup，且 bg 与 fg 都为空（有背景的已由清底通道处理）；
+     *  · 面积 ≥ 屏幕 85%（整屏列表底板，不是某个条目）；
+     *  · 类名命中 [FULLSCREEN_WHITE_HINTS]（不按 id，宿主页面 id 各不相同）；
+     *  · 显式排除 ViewPager（翻页容器的 onDraw 关掉会连带页内容闪烁）。
+     */
+    private fun isSelfDrawnFullScreenContainer(activity: android.app.Activity, view: View): Boolean {
+        if (view !is ViewGroup) return false
+        if (view.background != null || view.foreground != null) return false
+        val metrics = activity.resources.displayMetrics
+        val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
+        if (screen <= 0L) return false
+        if (view.width.toLong() * view.height.toLong() < screen * 85L / 100L) return false
+        val cls = view.javaClass.name.lowercase()
+        if (cls.contains("viewpager")) return false
+        if (FULLSCREEN_WHITE_HINTS.none { cls.contains(it) }) return false
+        noteRegistered(view, "FS")
+        return true
+    }
+
+    private fun noteRegistered(view: View, prefix: String) {
+        if (registeredRows.size >= 16) return
+        val entry = prefix + ":" + view.javaClass.name.substringAfterLast('.') +
+            "[" + view.width + "x" + view.height + "]"
+        if (entry !in registeredRows) registeredRows.add(entry)
     }
 
     /**
@@ -113,10 +161,7 @@ internal object SelfDrawnSurfaceSuppressor {
         if (cls.contains("imageview") || cls.contains("textview") || cls.contains("button") ||
             cls.contains("recyclerview") || cls.contains("viewpager") || cls.contains("webview")
         ) return false
-        if (registeredRows.size < 8) {
-            registeredRows.add(view.javaClass.name.substringAfterLast('.') +
-                "[" + view.width + "x" + view.height + "]")
-        }
+        noteRegistered(view, "ROW")
         return true
     }
 
