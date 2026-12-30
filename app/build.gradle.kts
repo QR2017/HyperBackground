@@ -32,8 +32,8 @@ android {
         applicationId = "com.ciallo.hyperbackground"
         minSdk = 33
         targetSdk = 35
-        versionCode = 120
-        versionName = "1.4.7-diag31"
+        versionCode = 121
+        versionName = "1.4.7-diag32"
         resourceConfigurations += listOf("en", "zh-rCN")
         // 本 fork：浅色遮挡诊断开关。诊断包开 true，修复验证通过后设为 false 即可下线追踪代码。
         buildConfigField("boolean", "DIAG_TRACE", "true")

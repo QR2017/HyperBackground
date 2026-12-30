@@ -208,8 +208,33 @@ object BackgroundApplier {
         if (ComponentKeys.encode(ComponentKeys.GLOBAL_WALLPAPER, packageName) in config.disabledComponents) {
             return false
         }
-        return ComponentKeys.encode(ComponentKeys.LAYOUT_CLEANUP, packageName) !in config.disabledComponents
+        if (ComponentKeys.encode(ComponentKeys.LAYOUT_CLEANUP, packageName) in config.disabledComponents) {
+            return false
+        }
+        // 第三方「设置类」包（安全中心 / 主题壁纸 / 小米设置）另外尊重「布局清理」总开关：
+        // 设置包本身是缺陷修复，必须无条件执行；其它包跟随用户的美化开关。
+        if (packageName != BackgroundContract.PACKAGE_SETTINGS && !config.cleanupEnabled) return false
+        return true
     }
+
+    /**
+     * 「设置类页面」= 用 MIUIX 卡片 + 列表自绘白底的系统设置风格页面。
+     *
+     * diag31 的日志证明安全中心（`com.miui.securitycenter`）已经被注入，
+     * 其 AppManagerMainActivity / PrivacySafetyActivity 的像素取证与设置首页
+     * 完全同型：首行能透出背景图、其余行整片 `#FFFFFFFF`、视图树里 bg/fg 全空、
+     * `onDrawSuppressed=0/0`（从没登记过自绘抑制）。
+     *
+     * 根因是这里被写死成 `packageName == com.android.settings`：
+     * 安全中心走通用 clearPageSurfaces（只清 ≥72% 宽的大页面），
+     * 1128x204 的列表行全部漏掉，也永远拿不到 SelfDrawnSurfaceSuppressor。
+     * 所以三个同型包统一按设置类处理。
+     */
+    private fun isSettingsStylePackage(packageName: String?): Boolean =
+        packageName == BackgroundContract.PACKAGE_SETTINGS ||
+            packageName == BackgroundContract.PACKAGE_SECURITY_CENTER ||
+            packageName == BackgroundContract.PACKAGE_THEME_MANAGER ||
+            packageName == BackgroundContract.PACKAGE_MI_SETTINGS
 
     fun applyHome(activity: Activity?) {
         if (activity == null) return
@@ -1703,7 +1728,8 @@ object BackgroundApplier {
         fun refresh(activity: Activity, home: Boolean) {
             val root = observedRoot
             if (root == null) return
-            val settings = activity.packageName == BackgroundContract.PACKAGE_SETTINGS
+            // 设置包 + 安全中心 / 主题壁纸 / 小米设置 同型（MIUIX 卡片 + 列表自绘白底）。
+            val settings = isSettingsStylePackage(activity.packageName)
             if (home) {
                 // 首页（MiuiSettings 的 HOME 通道）不做容器清底：容器由宿主自己绘制，
                 // 清掉会把页头/列表变成穿透的窟窿。首页遮白全部来自卡片底板，
@@ -1830,8 +1856,7 @@ object BackgroundApplier {
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 val observed = observedRoot
                 val activity = observedActivity
-                val settings = activity != null &&
-                    activity.packageName == BackgroundContract.PACKAGE_SETTINGS
+                val settings = activity != null && isSettingsStylePackage(activity.packageName)
                 // 设置首页只做卡片半透明化，不做容器清底（容器已由 clearNamed 处理）。
                 val cardsOnly = settings && homeMode
                 val cleanupAllowed = when {

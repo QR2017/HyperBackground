@@ -37,6 +37,9 @@ internal object SelfDrawnSurfaceSuppressor {
     /** 已 hook 的方法签名，避免同一方法被反复挂钩子。 */
     private val hookedMethods = HashSet<String>()
 
+    /** 登记过的自绘行容器（诊断用，最多留 8 条）。 */
+    private val registeredRows = ArrayList<String>()
+
     @Volatile
     var suppressedTargets = 0
         private set
@@ -76,8 +79,45 @@ internal object SelfDrawnSurfaceSuppressor {
         // 二级页的列表类名不一定是 *RecyclerView 结尾（MIUIX 会包一层），改成包含判断。
         if (cls.contains("RecyclerView")) return true
         val id = resourceEntryName(activity, view)
-        if (id.isEmpty()) return false
-        return TARGET_IDS.contains(id) || id.contains("recycler") || id.contains("list_container")
+        if (id.isNotEmpty() &&
+            (TARGET_IDS.contains(id) || id.contains("recycler") || id.contains("list_container"))
+        ) return true
+        // 设置包的白底已经在 diag21~diag24 通过「剥 ItemDecoration + 清底」解决，
+        // 不要再叠加行级 onDraw 抑制（那会把卡片轮廓和按压态一起抹掉）。
+        // 行级抑制只给安全中心 / 主题壁纸这类「没有可剥装饰器」的同型页面用。
+        if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) return false
+        return isSelfDrawnRow(activity, view)
+    }
+
+    /**
+     * 「自己画白底的整行容器」。
+     *
+     * diag31 的安全中心日志（AppManagerMainActivity）里 13 个 `HyperCellLayout [1128x204]`
+     * 全是 `#FFFFFFFF`，而视图树里它们 `bg=null / fg=null` —— 白只能是它们自己在 onDraw 里画的。
+     * 设置包的同型结构是「一行一个 RecyclerView item」，那边靠剥 ItemDecoration 解决；
+     * 这里没有可剥的装饰器，只能直接跳过这类行容器的 onDraw（子 View 由 dispatchDraw 继续画）。
+     *
+     * 判据刻意定得很紧，避免误伤其它自绘 ViewGroup：
+     *  · 必须是 ViewGroup（TextView / ImageView 这类自己画内容的一律排除）；
+     *  · bg 与 fg 都为空（有背景的交给 clearSettingsPageSurfaces 处理，不走这条）；
+     *  · 宽度 ≥ 屏幕 92%、高度 80~700（列表行；整页容器高度远超 700）。
+     */
+    private fun isSelfDrawnRow(activity: android.app.Activity, view: View): Boolean {
+        if (view !is ViewGroup) return false
+        if (view.background != null || view.foreground != null) return false
+        val screenW = activity.resources.displayMetrics.widthPixels
+        if (screenW <= 0) return false
+        if (view.width < (screenW * 0.92f).toInt()) return false
+        if (view.height < 80 || view.height > 700) return false
+        val cls = view.javaClass.name.lowercase()
+        if (cls.contains("imageview") || cls.contains("textview") || cls.contains("button") ||
+            cls.contains("recyclerview") || cls.contains("viewpager") || cls.contains("webview")
+        ) return false
+        if (registeredRows.size < 8) {
+            registeredRows.add(view.javaClass.name.substringAfterLast('.') +
+                "[" + view.width + "x" + view.height + "]")
+        }
+        return true
     }
 
     private fun register(view: View): Boolean {
@@ -127,5 +167,6 @@ internal object SelfDrawnSurfaceSuppressor {
         }
     }
 
-    fun debugStats(): String = "onDrawSuppressed=$suppressedTargets/$suppressedClasses"
+    fun debugStats(): String = "onDrawSuppressed=$suppressedTargets/$suppressedClasses" +
+        (if (registeredRows.isEmpty()) "" else " rows=" + registeredRows.joinToString(","))
 }
