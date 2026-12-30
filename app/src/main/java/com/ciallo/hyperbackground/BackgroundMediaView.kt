@@ -47,6 +47,8 @@ internal class BackgroundMediaView(
     private var disposed = false
     val isDisposed: Boolean get() = disposed
     private var imageTask: Future<*>? = null
+    // fix3：原图已绑定后就不再让缩略图回写（缩略图是异步的，可能比原图晚到）。
+    private var fullImageBound = false
     private var videoFrameAvailable = false
     private var videoBrightnessMask: View? = null
     private val firstFrame = FirstFrameCallback(this)
@@ -155,7 +157,26 @@ internal class BackgroundMediaView(
             bindImage(cached)
             return
         }
-        imageTask = BackgroundImageLoader.load(resources, mediaKey, source.zoom, source = {
+        // fix3：**先垫一张 64px 缩略图**。
+        //
+        // 白闪的物理原因是「图没到 = 屏幕上是窗口白」，不是哪一层没清。
+        // 原图解码几百毫秒，缩略图只要几毫秒——先把它画上去，颜色与最终画面一致，
+        // 白闪直接消失，且**所有页面一次性生效**，不需要逐页清底、也不碰窗口底色（不会再残影）。
+        imageTask = BackgroundImageLoader.loadPreview(mediaKey, source = {
+            ImageDecoder.createSource(Callable {
+                AssetFileDescriptor(source.openFile(), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+            })
+        }) { result ->
+            post {
+                if (disposed || fullImageBound || loadFailed) return@post
+                result.onSuccess { bitmap ->
+                    imageView?.setImageBitmap(bitmap)
+                    applyImageBrightness()
+                    applyImageScale()
+                }
+            }
+        }
+        BackgroundImageLoader.load(resources, mediaKey, source.zoom, source = {
             ImageDecoder.createSource(Callable {
                 AssetFileDescriptor(source.openFile(), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
             })
@@ -170,6 +191,7 @@ internal class BackgroundMediaView(
     }
 
     private fun bindImage(drawable: Drawable) {
+        fullImageBound = true
         imageDrawable = drawable
         imageView?.setImageDrawable(drawable)
         applyImageBrightness()
