@@ -239,6 +239,32 @@ object BackgroundApplier {
             packageName == BackgroundContract.PACKAGE_THEME_MANAGER ||
             packageName == BackgroundContract.PACKAGE_MI_SETTINGS
 
+    /**
+     * fix4：**这些进程里的白块，与设置首页是同一个问题**——白色控件（卡片底板 / 白面板 /
+     * 列表自绘底）盖在背景图上。用户 2026-12-30 一句话点明：不是「首帧白闪」，是「白控件挡着」。
+     *
+     * diag36 早就把设置首页那一套解法做完了（hook View.setBackground 设完立刻清 +
+     * 布局回扫按「大面积中性白」判据清），但门禁写的是 `isSettingsStylePackage`，
+     * 于是账号 / 移动网络 / 设备互联 / 桌面 / 电量这些包**根本没装这个 hook**，
+     * 只能走通用 isPageSurface，而通用判据按控件尺寸设计，对这种大块白面板会放过。
+     *
+     * 所以：把已经验证过的解法原样扩到这些包，不改判据、不加新逻辑。
+     */
+    private val WASH_EXTRA_PACKAGES = setOf(
+        BackgroundContract.PACKAGE_PHONE,
+        BackgroundContract.PACKAGE_ACCOUNT,
+        BackgroundContract.PACKAGE_MILINK,
+        BackgroundContract.PACKAGE_HOME,
+        BackgroundContract.PACKAGE_POWER_KEEPER,
+    )
+
+    internal fun isWashCleanupPackage(packageName: String?): Boolean =
+        isSettingsStylePackage(packageName) || packageName in WASH_EXTRA_PACKAGES
+
+    /** HookEntry 用：本进程要不要装「设完立刻清」的 setBackground 回调。 */
+    fun isWashCleanupPackageName(packageName: String?): Boolean =
+        isWashCleanupPackage(packageName)
+
     /** HookEntry 用：本进程是否走「设置类」清理通道（据此决定要不要装 setBackground 回调）。 */
     fun isSettingsStylePackageName(packageName: String?): Boolean =
         isSettingsStylePackage(packageName)
@@ -260,7 +286,7 @@ object BackgroundApplier {
         if (view == null) return
         try {
             val activity = findActivity(view.context) ?: return
-            if (!isSettingsStylePackage(activity.packageName)) return
+            if (!isWashCleanupPackage(activity.packageName)) return
             if (!settingsCleanupAllowedFor(activity.packageName)) return
             if (!hasGlobalBackground(activity)) return
             if (!isLightModeActivity(activity)) return
@@ -2130,7 +2156,14 @@ object BackgroundApplier {
             }
             if (view.visibility != View.VISIBLE) return
             if (view is ImageView && isPageImage(activity, view, root)) clearPageImage(view)
-            if (isPageSurface(activity, view, root, depth)) clear(view)
+            // fix4：账号 / 移动网络 / 设备互联 / 桌面等包里的「大面积中性白面板」
+            // 就用设置类包已经验证过的那套判据（面积 + 中性 + 亮），与 setBackground 回调
+            // 共用 [isSettingsWashSurface]，不会两边阈值不一致。
+            if (isSettingsWashSurface(activity, view)) {
+                clear(view)
+            } else if (isPageSurface(activity, view, root, depth)) {
+                clear(view)
+            }
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) {
                     clearPageSurfaces(activity, view.getChildAt(i), root, depth + 1)

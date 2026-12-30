@@ -114,7 +114,10 @@ class HookEntry : XposedModule() {
         // 会在 RecyclerView 回收重绑时被重新设回去（diag35 日志里同一页在 3/15 与 15/15 之间反复）。
         // 布局重扫是 200ms 节流，中间必然留下白屏窗口。
         // 沿用联系人通道的成熟解法：hook View.setBackground，设置完立即清。
-        if (BackgroundApplier.isSettingsStylePackageName(packageName)) {
+        // fix4：设置类包（设置 / 安全中心 / 主题壁纸 / 小米设置）+ 账号 / 移动网络 /
+        // 设备互联 / 桌面 / 电量这些「白控件盖背景」的包，统一装「设完立刻清」的回调。
+        // 用户 2026-12-30 点明：这些页面的白块跟设置首页是同一个问题。
+        if (BackgroundApplier.isWashCleanupPackageName(packageName)) {
             hookSettingsViewBackground()
         }
 
