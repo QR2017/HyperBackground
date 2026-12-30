@@ -108,6 +108,8 @@ object BackgroundApplier {
     @Volatile private var hookNoSession = 0
     @Volatile private var hookRowWraps = 0
     @Volatile private var hookPending = 0
+    // fix12：纯白窗口底被归一化成 #FFF3F3F3 的次数（隐私与安全页专用通道）。
+    @Volatile private var windowNormalizedCount = 0
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -118,6 +120,7 @@ object BackgroundApplier {
             "bgHookCleared=$bgHookClearCount " +
             "hookIn=$hookVisits noAct=$hookNoActivity noSess=$hookNoSession " +
             "rowWrap=$hookRowWraps pending=$hookPending " +
+            "winFixed=$windowNormalizedCount " +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -1529,6 +1532,8 @@ object BackgroundApplier {
             val contentView = activity.findViewById<View>(android.R.id.content)
             if (contentView !is ViewGroup) return
             val content: ViewGroup = contentView
+            // fix12：**纯白窗口底是「隐私与安全」页白底的直接来源**，先归一化再挂层。
+            normalizePureWhiteWindow(activity)
             val host = selectLayerHost(activity, content, home)
             val transparentTopBar = host !== content
 
@@ -1611,6 +1616,35 @@ object BackgroundApplier {
             }
         } catch (error: Throwable) {
             log("applyLayer/$slot", error)
+        }
+    }
+
+    /**
+     * fix12：**把「纯白窗口底」归一化成其它页统一用的浅灰 `#FFF3F3F3`。**
+     *
+     * fix11 日志直接证据（隐私与安全 PrivacySafetyActivity）：
+     * `windowBg=ColorDrawable argb=#FFFFFFFF alpha=255 opaque=true`
+     * 而同一次会话里移动网络 / 声音 / 个性化全都是 `#FFF3F3F3`。
+     * 背景图只以 60% 不透明度盖在上面，叠在纯白上合成出来是 `#FFE6ECF2`、`#FFD5D3E5` 这类
+     * 「很淡的纸色」—— 用户看到的「麦克风 / 相机白底」就是它，而不是某个行卡片。
+     *
+     * 做法：
+     *  · 只在**宿主页面底色恰好是纯白**时动手（`#FFFFFFFF`），其它任何颜色一律不动 ——
+     *    这样 #FFF3F3F3 的页、深色页、带主题色的页全部按原样保留，改动面最小；
+     *  · 换成同一族页面已经在用的 #FFF3F3F3，而不是设成透明：
+     *    窗口级透明会在多任务缩放时穿透看到下层（联系人通道的注释里已经写死过这个坑），
+     *    换成浅灰既消除白底，又保留窗口该有的「实底」，观感与其它页一致；
+     *  · 幂等：已经是 #FFF3F3F3 就直接返回，反复调用无副作用。
+     */
+    private fun normalizePureWhiteWindow(activity: Activity) {
+        try {
+            val decor = activity.window?.decorView ?: return
+            val bg = decor.background
+            if (bg !is android.graphics.drawable.ColorDrawable) return
+            if (bg.color != Color.WHITE) return
+            decor.setBackgroundColor(0xFFF3F3F3.toInt())
+            windowNormalizedCount++
+        } catch (_: Throwable) {
         }
     }
 
@@ -2065,6 +2099,12 @@ object BackgroundApplier {
             const val SETTINGS_CARD_LAYER_ALPHA = 60
             // 条目背景不透明白整体乘这个 alpha（0~255），与卡片底板保持一致。
             const val SETTINGS_ROW_BG_LAYER_ALPHA = 60
+            // fix12：大卡片（高 ≥ 240）不用 60 —— 23.5% 白本身就会让整块「看着像白底」。
+            // 声音与触感三行铃声（HyperCellLayout#ringtone_settings_card [1200x568]）就是这个原因。
+            const val SETTINGS_CARD_BG_LAYER_ALPHA = 34
+            // fix12：半透明白胶囊 / 长条（按钮底板、SIM 能力条）。它们原本只有 40%~98% 白，
+            // 再压一层会淡到看不见轮廓，所以只降到 30，保住圆角与描边。
+            const val SETTINGS_PILL_BG_LAYER_ALPHA = 30
             const val SETTINGS_CARD_ORIGINAL = "hyperbg_settings_card_fg"
         }
 
@@ -2507,6 +2547,20 @@ object BackgroundApplier {
             if (!isLightMode(activity)) return
             val bg = view.background ?: return
             if (bg is AlphaForegroundDrawable) return
+            // fix12：**半透明白的「胶囊 / 长条」控件必须单独开口，不能落进下面的类名排除表。**
+            //
+            // fix11 日志实测两处（这是用户点的第②④项真身）：
+            //  · 系统个性化底部「发现更多」长条：
+            //    `Button#find_more_theme [1004x149] bg=GradientDrawable #C0FFFFFF alpha=192`
+            //    宽 84% 屏宽、面积 4.8% —— wideShort 要 95% 宽+200 高，translucentMinArea 要 14%，
+            //    三道门槛同时漏，而 Button 类名又被下面排除表直接 return。
+            //  · 移动网络 SIM 卡能力胶囊：
+            //    `RatioSimImageView#sim1 [516x96] bg=SmoothContainerDrawable #6BFFFFFF alpha=107`
+            //    imageview 同样被排除，且 42% 白的胶囊底从来没人管。
+            //
+            // 这两处的共同点：**本身就是半透明白（alpha 40~250）的装饰条**，不是实心控件。
+            // 实心按钮 / 图标 alpha=255，不会被这条命中（所以不会误伤原生按钮底板）。
+            if (adaptTranslucentPillSurface(activity, view, bg)) return
             val cls = view.javaClass.name.lowercase()
             if (containsAny(cls, "imageview", "button", "switch", "checkbox", "radiobutton",
                     "seekbar", "edittext", "imagebutton", "webview", "surfaceview",
@@ -2557,7 +2611,54 @@ object BackgroundApplier {
                     .append(if (knownWhiteCard) "known" else "sampled").append('\n')
                 if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
             }
-            view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
+            // fix12：**大卡片不能再套 23.5% 的白壳。**
+            // 声音与触感 `HyperCellLayout#ringtone_settings_card [1200x568]` 壳已生效（日志 bg=z2），
+            // 但 60/255 = 23.5% 白叠在 60% 背景图上，合成出来仍是 `#FFE7E1E8` 这种「看着像白底」的浅色，
+            // 三行铃声整块发白 —— 用户说的「铃声还是白底」就是这个壳本身。
+            // 大卡片（高 ≥ 240）说明是内容区而不是细行，白壳压到 34（13.3%）仍保留轮廓，背景图透出更多。
+            val layerAlpha =
+                if (view.height >= 240) SETTINGS_CARD_BG_LAYER_ALPHA else SETTINGS_ROW_BG_LAYER_ALPHA
+            view.background = AlphaForegroundDrawable(bg, layerAlpha)
+        }
+
+        /**
+         * fix12：半透明白的胶囊 / 长条装饰底（按钮底板、SIM 卡能力条一类）。
+         *
+         * 判据收得很紧，只打「本身就是半透明白」的装饰条：
+         *  · 采样色 **alpha 在 40~250 之间**（实心控件是 255，一律不碰）；
+         *  · 近白中性（minRGB ≥ 225、色差 ≤ 12）；
+         *  · 有一定体量（宽 ≥ 35% 屏宽、高 40~200）——排除小图标和文字背景。
+         *
+         * 这些条件同时成立时，白不可能是「控件自身需要的不透明底」，只能是叠在背景图上的白色蒙版。
+         * 处理方式与行背景通道一致：包成低 alpha 的壳，保留圆角 / 描边 / 按压态。
+         *
+         * @return true 表示已按胶囊通道处理过，调用方不必再走行 / 卡片通道。
+         */
+        private fun adaptTranslucentPillSurface(activity: Activity, view: View, bg: Drawable): Boolean {
+            if (bgWrappedViews.contains(view)) return false
+            val screenW = activity.resources.displayMetrics.widthPixels
+            if (screenW <= 0) return false
+            if (view.width < (screenW * 0.35f).toInt()) return false
+            if (view.height < 40 || view.height > 200) return false
+            val color = sampleDrawableColor(bg) ?: return false
+            val alpha = Color.alpha(color)
+            if (alpha < 40 || alpha > 250) return false
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
+            if (minOf(r, g, b) < 225) return false
+            bgWrappedViews.add(view)
+            bgWrappedOriginals.add(bg)
+            BackgroundApplier.whiteRowWrapCount++
+            BackgroundApplier.rowWrapLog.append("pill:")
+                .append(view.javaClass.name.substringAfterLast('.'))
+                .append('#').append(resourceEntryName(activity, view.id))
+                .append('[').append(view.width).append('x').append(view.height).append(']')
+                .append(" a=").append(alpha).append('\n')
+            if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
+            view.background = AlphaForegroundDrawable(bg, SETTINGS_PILL_BG_LAYER_ALPHA)
+            return true
         }
 
         /** fix9：供 onSettingsViewBackgroundChanged 调用 —— RecyclerView 重绑时立即降透明。 */

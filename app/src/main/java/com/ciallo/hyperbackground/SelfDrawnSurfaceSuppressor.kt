@@ -101,6 +101,7 @@ internal object SelfDrawnSurfaceSuppressor {
             // 二级页（SubSettings / WifiSettings）的层级比首页深，14 层会漏登记，放到 24 层。
             if (depth > 24) return
             if (isTarget(activity, view) && register(view)) added++
+            if (relaxScrimOverlay(activity, view)) added++
             if (view is ViewGroup) {
                 for (i in 0 until view.childCount) walk(view.getChildAt(i), depth + 1)
             }
@@ -109,6 +110,56 @@ internal object SelfDrawnSurfaceSuppressor {
         suppressedTargets = targets.size
         return added
     }
+
+    /**
+     * fix12：**自绘白色遮罩层（scrim）单独处理，不挂 onDraw。**
+     *
+     * fix11 日志直接证据（系统个性化 PersonalizeActivity）：
+     * `View#time_accessibility_overlay [1200x313]` 在 63 帧里持续出现，126 次落在 WHITE 行，
+     * 采样 `#FFF5F4F3` / `#FFD3D4D8` —— 宽 100% 屏宽、面积 12%，正是用户说的「长白条」。
+     * 它在视图树里 **既没有 bg 也没有 fg**（`bg=null / fg=null`），白是它自己 onDraw 里画的。
+     *
+     * 为什么不用行级 onDraw 抑制：
+     *  · 它是**纯 android.view.View**，`register()` 沿类层次找 onDraw 时会在 View 之前停下
+     *    （`type != View::class.java`），装不上；
+     *  · 就算硬 hook `android.view.View.onDraw`，那是进程内**每个 View 每次绘制**都过的
+     *    全局方法，1 核机器上代价不可接受。
+     *
+     * 所以改用**实例级半透明**：这类遮罩本身是装饰（accessibility overlay 只是视觉镜像），
+     * 把 alpha 压到 0.18 即可让背景图透出来，功能保留、可逆、零全局 hook。
+     *
+     * 判据收得极紧，只打「整屏宽 + 矮 + 无背景 + 类名是纯 View + id 像遮罩」：
+     *  · 必须**不是** ViewGroup（有子内容的一律不动）；
+     *  · bg 与 fg 都为空；
+     *  · 宽 ≥ 92% 屏宽，高 120~600；
+     *  · 类名就是 android.view.View（或 id 含 overlay/scrim/mask）。
+     */
+    private fun relaxScrimOverlay(activity: android.app.Activity, view: View): Boolean {
+        if (view is ViewGroup) return false
+        if (view.background != null || view.foreground != null) return false
+        val screenW = activity.resources.displayMetrics.widthPixels
+        if (screenW <= 0) return false
+        if (view.width < (screenW * 0.92f).toInt()) return false
+        if (view.height < 120 || view.height > 600) return false
+        val id = resourceEntryName(activity, view)
+        val cls = view.javaClass.name
+        val looksLikeScrim = cls == "android.view.View" ||
+            id.contains("overlay") || id.contains("scrim") || id.contains("mask")
+        if (!looksLikeScrim) return false
+        val alpha = view.alpha
+        if (alpha <= SCRIM_ALPHA) return false
+        view.alpha = SCRIM_ALPHA
+        noteRegistered(view, "SCRIM")
+        scrimRelaxedCount++
+        return true
+    }
+
+    /** fix12：scrim 压到的不透明度（保留轮廓，背景图透出来）。 */
+    private val SCRIM_ALPHA = 0.18f
+
+    @Volatile
+    var scrimRelaxedCount = 0
+        private set
 
     private fun isTarget(activity: android.app.Activity, view: View): Boolean {
         // 模块自己的背景层绝不能关：它就是背景图本体。
@@ -253,5 +304,6 @@ internal object SelfDrawnSurfaceSuppressor {
     }
 
     fun debugStats(): String = "onDrawSuppressed=$suppressedTargets/$suppressedClasses" +
+        " scrimRelaxed=$scrimRelaxedCount" +
         (if (registeredRows.isEmpty()) "" else " rows=" + registeredRows.joinToString(","))
 }
