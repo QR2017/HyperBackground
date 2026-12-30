@@ -99,6 +99,15 @@ object BackgroundApplier {
     @Volatile private var whiteRowWrapCount = 0
     // diag36：View.setBackground 回调实际清掉的白色底板数（用于下次日志证明 hook 真的生效）。
     @Volatile private var bgHookClearCount = 0
+    // fix10：**行背景通道原来完全不计入 debugStats**，于是「hook 到底跑没跑」在日志里看不出来。
+    // fix9 日志就是因此卡住：`bgHookCleared=0` 但 `wrappedRowBg=44`，无法判断是回调没进来
+    // 还是进来后走了 wrap 分支（wrap 只加 whiteRowWrapCount，不清零 bgHookClearCount）。
+    // 这里把回调的每一道门都计数，下次日志一眼能看出停在哪一步。
+    @Volatile private var hookVisits = 0
+    @Volatile private var hookNoActivity = 0
+    @Volatile private var hookNoSession = 0
+    @Volatile private var hookRowWraps = 0
+    @Volatile private var hookPending = 0
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -107,6 +116,8 @@ object BackgroundApplier {
         "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount " +
             "strippedDecorations=$decorationStripCount wrappedRowBg=$whiteRowWrapCount " +
             "bgHookCleared=$bgHookClearCount " +
+            "hookIn=$hookVisits noAct=$hookNoActivity noSess=$hookNoSession " +
+            "rowWrap=$hookRowWraps pending=$hookPending " +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -284,8 +295,9 @@ object BackgroundApplier {
      */
     fun onSettingsViewBackgroundChanged(view: View?) {
         if (view == null) return
+        hookVisits++
         try {
-            val activity = findActivity(view.context) ?: return
+            val activity = findActivity(view.context) ?: run { hookNoActivity++; return }
             if (!isWashCleanupPackage(activity.packageName)) return
             if (!settingsCleanupAllowedFor(activity.packageName)) return
             if (!hasGlobalBackground(activity)) return
@@ -297,6 +309,7 @@ object BackgroundApplier {
             // 几何判据必然不成立。这种情况推迟到下一帧（那时宽高已知），
             // 用 pending 去重防止反复 post 成循环。
             if (view.width <= 0 || view.height <= 0) {
+                hookPending++
                 if (washPendingViews.put(view, true) == null) {
                     view.post {
                         washPendingViews.remove(view)
@@ -307,13 +320,14 @@ object BackgroundApplier {
             }
             val session = (activity.getAdditionalInstanceField(GLOBAL_SESSION) as? LayerSession)
                 ?: (activity.getAdditionalInstanceField(HOME_SESSION) as? LayerSession)
-                ?: return
+                ?: run { hookNoSession++; return }
             if (!isSettingsWashSurface(activity, view)) {
                 // fix9：**整页级白面板走 wash 通道，列表行走行背景通道。**
                 // RecyclerView 换行/滚动重绑时 setBackground 会逐行触发，而 1128x215 的行
                 // 面积只有 7.7%，永远过不了 wash 判据（14% 起）→ 换行后每张卡片先白一帧，
                 // 200ms 后布局回扫才补上。用户看到的就是「滑动时列表白一下」。
                 // 这里直接复用行背景通道（自带浅色门、尺寸门、去重），把窗口压到 0。
+                hookRowWraps++
                 session.wrapRowSurface(activity, view)
                 return
             }
@@ -345,7 +359,15 @@ object BackgroundApplier {
         val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
         if (screen <= 0L) return false
         val screenW = metrics.widthPixels
-        if (screenW <= 0 || view.width < screenW * 0.30f) return false
+        if (screenW <= 0) return false
+        // fix10：**窄而高的半透明白插图卡片也要算。**
+        // fix9 日志（通知与状态栏子页 SubSettings）里剩的唯一一块纯白：
+        // 外层 `LinearLayout [1200x487] bg=RippleDrawable #00000000`（alpha=0，采不到色），
+        // 内层 `LinearLayout#float_notification_card [352x451] bg=GradientDrawable #C0FFFFFF alpha=192`。
+        // 内层宽 352 比 30% 门槛（360px）只差 8px，面积又只有 5% → 两道门槛同时漏掉。
+        // 75% 白的插图蒙版不是控件（控件不会铺这么白的底遮自己内容），单立一条窄而高判据。
+        val narrowTall = view.width >= (screenW * 0.25f).toInt() && view.height >= 360
+        if (view.width < screenW * 0.30f && !narrowTall) return false
         val areaPercent = view.width.toLong() * view.height.toLong() * 100L / screen
         // 不透明白面板：设置包 28%（那边行/面板密度高，降门槛会误清正常面板），其它设置类包 18%。
         val opaqueMinArea =
@@ -356,7 +378,8 @@ object BackgroundApplier {
         // 面积 21.9%，够不到设置包的 28%，于是整块 75% 白一直盖在背景图上。
         // 依据：半透明白是**蒙版**不是控件——控件要让内容看得清，不会铺 75% 的白。
         val translucentMinArea = 14L
-        if (areaPercent < translucentMinArea) return false
+        val minArea = if (narrowTall) 4L else translucentMinArea
+        if (areaPercent < minArea) return false
         val color = sampleWashColor(bg) ?: return false
         val bgAlpha = Color.alpha(color)
         if (bgAlpha < 100) return false
@@ -365,7 +388,8 @@ object BackgroundApplier {
         val b = Color.blue(color)
         if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
         if (minOf(r, g, b) < 200) return false
-        return areaPercent >= if (bgAlpha < 255) translucentMinArea else opaqueMinArea
+        return areaPercent >= if (narrowTall) minArea
+        else if (bgAlpha < 255) translucentMinArea else opaqueMinArea
     }
 
     // 待下一帧重查的 view（首次 bind 时宽高为 0），同时充当去重标记。
