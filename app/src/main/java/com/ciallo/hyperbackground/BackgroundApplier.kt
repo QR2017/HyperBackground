@@ -2572,8 +2572,17 @@ object BackgroundApplier {
             // 这两处的共同点：**本身就是半透明白（alpha 40~250）的装饰条**，不是实心控件。
             // 实心按钮 / 图标 alpha=255，不会被这条命中（所以不会误伤原生按钮底板）。
             if (adaptTranslucentPillSurface(activity, view, bg)) return
+            // fix14：**MIUIX 白卡底板也挂在 TextView 上，不能因为类名是 textview 就被挡。**
+            // fix13 日志（系统个性化详情页）实测：
+            // `TextView#detail_recommend_title [1116x166] bg=CardDrawable cs=CardState argb=#FF000000`
+            // 屏幕上采样是纯 `#FFFFFFFF`，而 CardDrawable 采样永远给 #FF000000（自绘 drawable
+            // 画不进采样位图，与 diag34 同一现象）。它被下面的 textview 排除表直接 return，
+            // 于是这条白卡一直没人管。
+            val miuixCardBg = bg.javaClass.name.lowercase().let {
+                it.contains("carddrawable") || it.contains("cardstatedrawable")
+            }
             val cls = view.javaClass.name.lowercase()
-            if (containsAny(cls, "imageview", "button", "switch", "checkbox", "radiobutton",
+            if (!miuixCardBg && containsAny(cls, "imageview", "button", "switch", "checkbox", "radiobutton",
                     "seekbar", "edittext", "imagebutton", "webview", "surfaceview",
                     "textview")) return
             val screenW = activity.resources.displayMetrics.widthPixels
@@ -2592,9 +2601,7 @@ object BackgroundApplier {
             // 就是这么被采样判据整条漏掉的（diag32 日志：top_container 已清成 alpha=60，
             // 白由它的子层 CardDrawable 不透明底绘制）。所以按 drawable 类型直接认定，
             // 与 diag8/diag10 对 CardStateDrawable 的处理同一原则：自绘 drawable 不信采样。
-            val miuixOpaqueCard = bg.javaClass.name.lowercase().let {
-                it.contains("carddrawable") || it.contains("cardstatedrawable")
-            }
+            val miuixOpaqueCard = miuixCardBg
             // fix9：**HyperCellLayout 本身也是 MIUIX 白卡片容器**，必须按类型认定。
             // fix8 日志（权限使用记录 PermissionUsageRecordActivity）实测：滚动换行后新绑上来的
             // `HyperCellLayout [1128x215] bg=StateListDrawable argb=#FFFFFFFF alpha=255 opaque=true`
@@ -2675,20 +2682,25 @@ object BackgroundApplier {
                 val b = Color.blue(color)
                 maxOf(r, g, b) - minOf(r, g, b) <= 14 && minOf(r, g, b) >= 200
             }
-            // fix13：**采样拿不到色时的结构兜底。**
-            //
-            // fix12 日志直接证据：`pillHit` 计数为 0，而用户点名的两处明明是半透明白装饰条 ——
-            //  · 系统个性化底部：`Button#find_more_theme [1004x149] bg=GradientDrawable cs=GradientState argb=#C0FFFFFF alpha=192`
-            //  · 移动网络 SIM 能力条：`RatioSimImageView#sim1 [516x96] bg=SmoothContainerDrawable #6BFFFFFF alpha=107`
-            // 两者都过得了几何门槛，唯一卡住的就是 `sampleDrawableColor` 返回 null
-            // （MIUIX 这几个 drawable 的 constantState.newDrawable() 画不进 64x64 位图）。
-            // 所以采样失败时按 drawable 类型认定：GradientDrawable / SmoothContainerDrawable
-            // 是这几条装饰条的底板类型，配合「整行宽 + 矮 + 无子 View」三个结构条件，
-            // 不可能是内容卡片（内容卡片一定装着子 View）。
             val bgName = bg.javaClass.name.lowercase()
             val knownDecorType = bgName.contains("gradientdrawable") ||
                 bgName.contains("smoothcontainer")
-            if (!translucentWhite && !(color == null && knownDecorType)) return false
+            // fix14：**`pillHit=0` 的真因找到了 —— 采样不是返回 null，而是返回不透明白/黑。**
+            //
+            // fix13 日志（18:10）实测：`pillTest` 有 73+ 次（几何门槛全过），`pillHit` 恒为 0，
+            // 而这两处明明就是半透明白装饰条：
+            //  · `Button#find_more_theme [1004x149] bg=GradientDrawable #C0FFFFFF alpha=192`
+            //  · `RatioSimImageView#sim1 [516x96] bg=SmoothContainerDrawable #6BFFFFFF alpha=107`
+            // fix13 的兜底写的是 `color == null`，但 MIUIX 这类 drawable 画进采样位图得到的是
+            // **不透明的黑 `#FF000000`**（与 CardDrawable 同一现象），不是 null ——
+            // 于是 `alpha 40~250` 不成立、`color == null` 也不成立，两条路同时断，一次都不命中。
+            // 现在把「不透明白 + 不透明白黑色」一并视为采样失效，再交给 drawable 类型兜底。
+            val samplingBroken = color == null || run {
+                val alpha = Color.alpha(color)
+                val maxc = maxOf(Color.red(color), Color.green(color), Color.blue(color))
+                alpha >= 250 && maxc <= 40
+            }
+            if (!translucentWhite && !(samplingBroken && knownDecorType)) return false
             bgWrappedViews.add(view)
             bgWrappedOriginals.add(bg)
             BackgroundApplier.whiteRowWrapCount++
@@ -2699,9 +2711,19 @@ object BackgroundApplier {
                 .append('#').append(resourceEntryName(activity, view.id))
                 .append('[').append(view.width).append('x').append(view.height).append(']')
                 .append(" a=").append(alpha)
-                .append(if (translucentWhite) "" else " byType").append('\n')
+                .append(if (translucentWhite) "" else " byType")
+                .append(" bg=").append(bg.javaClass.name.substringAfterLast('.'))
+                .append('\n')
             if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
             view.background = AlphaForegroundDrawable(bg, SETTINGS_PILL_BG_LAYER_ALPHA)
+            // fix14：**胶囊本体自己在 onDraw 里又铺一层不透明白。**
+            //
+            // fix13 日志（移动网络）实测：`RatioSimImageView#sim1 [516x96] bg=#6BFFFFFF(42%白)`，
+            // 而它所在的点 [248,1500] 屏幕采样是纯 `#FFFFFFFF` ——
+            // 42% 白叠在浅灰底图上最多到 #EA，到不了 FF，说明白是控件自己画的，且盖在我们包壳的 background 之上。
+            // 只挂厂商子类（RatioSimImageView）自己的 onDraw，不碰 android.widget.ImageView：
+            // 后者是全进程每帧的共用方法，1 核机器上代价不可接受。
+            if (knownDecorType) SelfDrawnSurfaceSuppressor.suppressOwnDrawOnly(view)
             return true
         }
 

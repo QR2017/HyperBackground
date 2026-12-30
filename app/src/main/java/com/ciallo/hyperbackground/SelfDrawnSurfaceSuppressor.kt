@@ -181,6 +181,48 @@ internal object SelfDrawnSurfaceSuppressor {
         return register(view)
     }
 
+    /**
+     * fix14：**只挂「宿主自己声明的 onDraw」，绝不挂 android.widget / android.view 的。**
+     *
+     * 场景：移动网络 SIM 能力条 `RatioSimImageView#sim1 [516x96]`。
+     * 它的 `bg` 是 `SmoothContainerDrawable #6BFFFFFF`（42% 白），但屏幕上该点采到纯 `#FFFFFFFF` ——
+     * 42% 白叠在浅灰底图上最多到 #EA，到不了 FF，说明**控件自己在 onDraw 里又铺了一层不透明白**。
+     * 它只包了一小块装饰（信号格 / 运营商名），不需要不透明底板。
+     *
+     * 为什么不能直接用 [register]：它会沿类层次一直挂到 `ImageView.onDraw` / `View.onDraw`，
+     * 那是进程内**所有** ImageView 每次绘制都要过一遍的方法，1 核机器上代价不可接受。
+     * 这里只在「非 android.* 的厂商子类」上挂（RatioSimImageView / MiuiXxxView 这类，
+     * 实例数极少），框架类一律跳过。
+     */
+    fun suppressOwnDrawOnly(view: View?): Boolean {
+        if (view == null) return false
+        if (view.width <= 0 || view.height <= 0) return false
+        synchronized(targets) {
+            if (view in targets) return false
+            targets.add(view)
+        }
+        var type: Class<*>? = view.javaClass
+        var hooked = 0
+        while (type != null && type != View::class.java && type != ViewGroup::class.java) {
+            val name = type.name
+            if (name.startsWith("android.")) break
+            val declared = runCatching {
+                type!!.getDeclaredMethod("onDraw", Canvas::class.java)
+            }.getOrNull()
+            if (declared != null) {
+                hookOnce(declared.declaringClass.name, declared)
+                hooked++
+            }
+            type = type.superclass
+        }
+        if (hooked > 0) {
+            suppressedClasses = hookedMethods.size
+            noteRegistered(view, "OWN")
+            return true
+        }
+        return false
+    }
+
     @Volatile
     var scrimRelaxedCount = 0
         private set
