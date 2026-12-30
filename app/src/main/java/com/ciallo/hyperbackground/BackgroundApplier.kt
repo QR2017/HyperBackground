@@ -114,6 +114,13 @@ object BackgroundApplier {
     // 「采样拿不到色」还是「几何/类名被挡」——分开计数后下一份日志直接给出答案。
     @Volatile private var pillTriedCount = 0
     @Volatile private var pillHitCount = 0
+    // fix15：**光有「试了几次、中了几次」还是判不出卡在哪一道门。**
+    // fix14 日志实测：移动网络 `pillTest=11 pillHit=0`，个性化 `pillTest=0`，
+    // 但日志里没有「谁被哪道门挡回去」的信息，只能再猜一轮。
+    // 这里记下最近一次落选的原因（几何 / 类名 / 采样色 / 有子 View），
+    // 下一份日志直接给出答案。
+    @Volatile private var pillMissCount = 0
+    @Volatile private var lastPillMiss = "?"
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -126,6 +133,7 @@ object BackgroundApplier {
             "rowWrap=$hookRowWraps pending=$hookPending " +
             "winFixed=$windowNormalizedCount " +
             "pillTest=$pillTriedCount pillHit=$pillHitCount " +
+            "pillMiss=$pillMissCount lastMiss=$lastPillMiss " +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -2664,14 +2672,42 @@ object BackgroundApplier {
          */
         private fun adaptTranslucentPillSurface(activity: Activity, view: View, bg: Drawable): Boolean {
             if (bgWrappedViews.contains(view)) return false
+            // fix15：**凡是「装饰条类型底板」的视图，先记一条候选行，再判几何。**
+            // 两版日志里只有 `pillTest` / `pillHit` 两个数，看不出候选是谁、卡在哪；
+            // 这里把类名、尺寸、子 View 数、采样色一起写进 rowBg，一次日志就能定位。
+            val bgClsName = bg.javaClass.name.lowercase()
+            val decorCandidate = bgClsName.contains("gradientdrawable") ||
+                bgClsName.contains("smoothcontainer")
+            val screenW0 = activity.resources.displayMetrics.widthPixels
+            // 只记录「有那么宽的」候选，否则每个按钮都会写一行，日志被垃圾撑爆。
+            if (decorCandidate && screenW0 > 0 && view.width >= (screenW0 * 0.20f).toInt()) {
+                val sampled = sampleDrawableColor(bg)
+                BackgroundApplier.rowWrapLog.append("cand:")
+                    .append(view.javaClass.name.substringAfterLast('.'))
+                    .append('#').append(resourceEntryName(activity, view.id))
+                    .append('[').append(view.width).append('x').append(view.height).append(']')
+                    .append(" kids=").append(if (view is ViewGroup) view.childCount else -1)
+                    .append(" c=").append(if (sampled == null) "null" else String.format("#%08X", sampled))
+                    .append(" bg=").append(bg.javaClass.name.substringAfterLast('.'))
+                    .append('\n')
+                if (BackgroundApplier.rowWrapLog.length > 900) {
+                    BackgroundApplier.rowWrapLog.setLength(0)
+                }
+            }
             val screenW = activity.resources.displayMetrics.widthPixels
             if (screenW <= 0) return false
             // fix13：宽度门槛 35% → 40%（移动网络 SIM 能力条 516/1200 = 43% 才勉强够）；
             // 高度 40~240（个性化「更多免费主题」长条 149、SIM 条 96）。
-            if (view.width < (screenW * 0.40f).toInt()) return false
-            if (view.height < 60 || view.height > 240) return false
+            if (view.width < (screenW * 0.40f).toInt()) {
+                return pillMiss(view, "narrow ${view.width}/${(screenW * 0.40f).toInt()}")
+            }
+            if (view.height < 60 || view.height > 240) {
+                return pillMiss(view, "height ${view.height}")
+            }
             // 有子 View 的容器不是装饰条：真卡片里装着图标和文字，装饰条是空的。
-            if (view is ViewGroup && view.childCount > 0) return false
+            if (view is ViewGroup && view.childCount > 0) {
+                return pillMiss(view, "children ${view.childCount}")
+            }
             BackgroundApplier.pillTriedCount++
             val color = sampleDrawableColor(bg)
             val translucentWhite = color != null && run {
@@ -2698,9 +2734,19 @@ object BackgroundApplier {
             val samplingBroken = color == null || run {
                 val alpha = Color.alpha(color)
                 val maxc = maxOf(Color.red(color), Color.green(color), Color.blue(color))
-                alpha >= 250 && maxc <= 40
+                val minc = minOf(Color.red(color), Color.green(color), Color.blue(color))
+                // fix15：**采样同样会给「不透明的白」。**
+                // fix14 日志（移动网络）实测：`pillTest=11 pillHit=0`，SIM 能力条仍在，
+                // 说明 `SmoothContainerDrawable #6BFFFFFF` 采样回来的是不透明色而不是 42% 白：
+                // 要么全黑 `#FF000000`（fix14 已覆盖），要么被 fill 成全白 `#FFFFFFFF`
+                // —— 后者 alpha=255 进不了 40~250、maxc=255 又进不了 <=40，两条路再次同时断。
+                // 装饰条类型的 drawable 采不到真实半透明色是已知现象（CardDrawable 同源），
+                // 所以「不透明黑 / 不透明白」一律判为采样失效，交给类型兜底。
+                alpha >= 250 && (maxc <= 40 || minc >= 200)
             }
-            if (!translucentWhite && !(samplingBroken && knownDecorType)) return false
+            if (!translucentWhite && !(samplingBroken && knownDecorType)) {
+                return pillMiss(view, "color ${if (color == null) "null" else String.format("#%08X", color)} $bgName")
+            }
             bgWrappedViews.add(view)
             bgWrappedOriginals.add(bg)
             BackgroundApplier.whiteRowWrapCount++
@@ -2725,6 +2771,21 @@ object BackgroundApplier {
             // 后者是全进程每帧的共用方法，1 核机器上代价不可接受。
             if (knownDecorType) SelfDrawnSurfaceSuppressor.suppressOwnDrawOnly(view)
             return true
+        }
+
+        /**
+         * fix15：**胶囊通道的落选原因必须写进日志。**
+         *
+         * 两版日志（fix13/fix14）都只有 `pillTest=N pillHit=0` 这一个数字，
+         * 再加一轮代码改动去猜「到底是宽度、高度、子 View 还是采样色」——
+         * 每猜一轮就是一次出包 + 一次装机 + 一份日志。
+         * 这里把落选原因连同类名、尺寸一起记下来，下一步直接看日志定位。
+         */
+        private fun pillMiss(view: View, reason: String): Boolean {
+            BackgroundApplier.pillMissCount++
+            BackgroundApplier.lastPillMiss = view.javaClass.name.substringAfterLast('.') +
+                "[${view.width}x${view.height}] " + reason
+            return false
         }
 
         /** fix9：供 onSettingsViewBackgroundChanged 调用 —— RecyclerView 重绑时立即降透明。 */
