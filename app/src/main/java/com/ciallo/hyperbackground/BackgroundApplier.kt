@@ -2056,7 +2056,14 @@ object BackgroundApplier {
             val metrics = activity.resources.displayMetrics
             val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
             if (screen <= 0L) return false
-            if (view.width.toLong() * view.height.toLong() < screen * 28L / 100L) return false
+            // diag35：主题壁纸 PersonalizedActivity 实测是「三块 558x1198 纯白 ColorDrawable 竖排铺满整屏」，
+            // 宽度只占屏宽 46%（过不了 isSettingsTransparentSurface 的 94% 宽），
+            // 面积 21.4%（差 7 个点过不了本函数的 28%）—— 两道判据同时漏掉，整屏因此全白。
+            // 设置包维持 28%（那边行/面板密度高，降阈值会误清正常面板）；
+            // 主题壁纸 / 安全中心这类「大块预览卡片」降到 18%，只清真正占满视野的白板。
+            val minAreaPercent =
+                if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) 28L else 18L
+            if (view.width.toLong() * view.height.toLong() < screen * minAreaPercent / 100L) return false
             val color = sampleDrawableColor(bg) ?: return false
             if (Color.alpha(color) < 100) return false
             val r = Color.red(color)
