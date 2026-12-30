@@ -1471,6 +1471,17 @@ object BackgroundApplier {
             // onReady 到了再清一次（新出现的卡片也能补上）。清底是幂等的，重复调用无副作用。
             val applyClears: () -> Unit = {
                 if (!activity.isDestroyed && media.parent === host) {
+                    // diag42（真修复，不再是诊断）：**窗口（DecorView）自己的底色也要清**。
+                    //
+                    // diag39/diag40 的像素证据指得很清楚：CoolSoundPhoneActivity
+                    // 0ms 快照 16/51 白，全部是 `#FFF3F3F3`，而且层级从 DecorView 一路压到
+                    // RingtoneGridView —— 也就是说**背图还没 decode 完的那几百毫秒里，
+                    // 用户看到的就是这层窗口白底**。之前清遍了所有容器，唯独没清 DecorView。
+                    //
+                    // 图挂上之后 media 会整屏覆盖，所以清掉 decor 不影响正常显示；
+                    // 图没到时露出的是深色窗口底（远好过整屏白闪）。
+                    // 加载失败（loadFailed）时不动：宁可保留原生白底，也不要给用户一片黑。
+                    if (!media.loadFailed) session.clear(activity.window?.decorView)
                     if (host !== content) session.clear(host)
                     session.clear(content)
                     if (originalRoot != null) session.clear(originalRoot)
@@ -1893,7 +1904,14 @@ object BackgroundApplier {
                 clearPageSurfaces(activity, root, root, 0)
             }
             if (transparentTopBar) clearActionBarSurfaces(activity, root, 0)
-            observedActivity = activity
+            // diag42：设置类页面的 **ActionBar 背景一直是清的盲区**。
+            //
+            // diag40 里 MiuiSoundSettingsActivity 在 0/400/1200/3000ms 恒为 4/58 白，
+            // 四个采样点全部是 `ActionBarView#action_bar [1200x346] #FFEBEAE5` ——
+            // 它不是闪，是**常驻的一条白页头**，用户看到的就是顶部一条不透明的杠。
+            // 原因是 clearActionBarSurfaces 原来只在 transparentTopBar（host 被提升到
+            // ActionBarOverlayLayout）时才调，而声音设置页的 host 是 content，永远进不来。
+            if (transparentTopBar || settings) clearActionBarSurfaces(activity, root, 0)
             rescanDeadline = SystemClock.uptimeMillis() + RESCAN_WINDOW_MS
             if (layoutListener == null) installLayoutRescan(root)
         }
