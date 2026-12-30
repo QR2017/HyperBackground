@@ -139,7 +139,7 @@ object BackgroundApplier {
             "winFixed=$windowNormalizedCount " +
             "pillTest=$pillTriedCount pillHit=$pillHitCount " +
             "pillMiss=$pillMissCount lastMiss=$lastPillMiss " +
-            (if (pillHitLog.isEmpty()) "" else "\npillLog=" + pillHitLog.joinToString(" | ")) +
+            (if (pillHitLog.isEmpty()) "" else "\npillLog=" + pillHitLog.joinToString(" | ") + "\n") +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -2090,6 +2090,18 @@ object BackgroundApplier {
 
     private class LayerSession(val media: BackgroundMediaView) {
         private val clearedViews = ArrayList<View>()
+        // fix19：**摘底过的胶囊要每次重摘。**
+        //
+        // fix18 日志（移动网络）铁证：两条 sim 都命中了（`pillHit=2`，`pillLog=` 里两条都在），
+        // 但最后一帧。：
+        //  · `RatioSimImageView#no_default [344x96] bg=null`       ← 摘掉了，保持住了
+        //  · `RatioSimImageView#sim1 [84,1451 516x96] bg=SmoothContainerDrawable #6BFFFFFF` ← 底又回来了
+        // 差异原因：`sim1` 每次状态刷新（插卡 / 信号变化）宿主都会重新 setBackground，
+        // 而摘底后视图被记进 `bgWrappedViews`，下次直接 return false 不再处理 ——
+        // 于是只摘了一次，之后一直是宿主新设的那个 42% 白。
+        // 这里单独开一张表：只要它在里面，每次进来都重新摘一遍。
+        private val clearedPillViews: MutableSet<View> =
+            java.util.Collections.newSetFromMap(java.util.WeakHashMap<View, Boolean>())
         private val originalBackgrounds = ArrayList<Drawable>()
         private val clearedImages = ArrayList<ImageView>()
         private val originalImages = ArrayList<Drawable>()
@@ -2364,6 +2376,8 @@ object BackgroundApplier {
             }
             clearedViews.clear()
             originalBackgrounds.clear()
+            // fix19：摘底胶囊表也要跟着清，否则跨页面会一直持有旧页面的 View。
+            clearedPillViews.clear()
             restoreSettingsCards()
             restoreSettingsRowBackgrounds()
             for (state in actionBarSurfaces) {
@@ -2711,6 +2725,13 @@ object BackgroundApplier {
          * @return true 表示已按胶囊通道处理过，调用方不必再走行 / 卡片通道。
          */
         private fun adaptTranslucentPillSurface(activity: Activity, view: View, bg: Drawable): Boolean {
+            // fix19：直接摘底的胶囊（SIM 能力条），宿主的 setBackground 会反复把底设回来，
+            // 所以不能“只摘一次然后记进 bgWrappedViews 不再处理”——那样只有第一次生效。
+            if (clearedPillViews.contains(view)) {
+                clear(view)
+                view.invalidate()
+                return true
+            }
             if (bgWrappedViews.contains(view)) return false
             // fix15：**凡是「装饰条类型底板」的视图，先记一条候选行，再判几何。**
             // 两版日志里只有 `pillTest` / `pillHit` 两个数，看不出候选是谁、卡在哪；
@@ -2803,6 +2824,29 @@ object BackgroundApplier {
             if (!translucentWhite && !(samplingBroken && knownDecorType)) {
                 return pillMiss(view, "color ${if (color == null) "null" else String.format("#%08X", color)} $bgName")
             }
+            // fix19：**SIM 能力条这条支路要前置到“记账”之前。**
+            //
+            // fix18 是把它写在最后：先在 `bgWrappedViews` 里登记、再加计数，然后才摘底。
+            // 后果是第二次进来就被开头的 `bgWrappedViews.contains(view)` 挡回去，
+            // 宿主动一下状态就白回来（日志逐帧比对：`no_default` 真 null，`sim1` 底一直在）。
+            // 现在改成：登记到 `clearedPillViews`，不碰 `bgWrappedViews`，每次都重摘。
+            if (narrowDecorPill) {
+                val alpha0 = if (color != null) Color.alpha(color) else -1
+                synchronized(BackgroundApplier.pillHitLog) {
+                    if (BackgroundApplier.pillHitLog.size >= 16) BackgroundApplier.pillHitLog.removeAt(0)
+                    BackgroundApplier.pillHitLog.add(
+                        "pill:" + view.javaClass.name.substringAfterLast('.') +
+                            '#' + resourceEntryName(activity, view.id) +
+                            "[${view.width}x${view.height}] a=$alpha0 " +
+                            (if (translucentWhite) "" else "byType ") + "CLEAR")
+                }
+                clearedPillViews.add(view)
+                BackgroundApplier.whiteRowWrapCount++
+                BackgroundApplier.pillHitCount++
+                clear(view)
+                view.invalidate()
+                return true
+            }
             bgWrappedViews.add(view)
             bgWrappedOriginals.add(bg)
             BackgroundApplier.whiteRowWrapCount++
@@ -2819,18 +2863,6 @@ object BackgroundApplier {
             synchronized(BackgroundApplier.pillHitLog) {
                 if (BackgroundApplier.pillHitLog.size >= 16) BackgroundApplier.pillHitLog.removeAt(0)
                 BackgroundApplier.pillHitLog.add(hit)
-            }
-            // fix18：**SIM 能力条直接摘底，不再包壳。**
-            //
-            // fix14 已把 `sim1` 包成 7% 壳，但屏幕仍是纯 `#FFFFFFFF`；而同一张卡片里
-            // 另一行 (`sim1 bg=null`) 是正常的 `#FFDBDBDB`。包壳并不能把 25% 白降到 0，
-            // 而这两条本身是**装饰性药丸底**（信号格 / 运营商名的背板），不是控件必需的不透明底，
-            // 直接摘掉才能真变透明。
-            // 只对「非 ViewGroup + SmoothContainerDrawable + 宽≥22% 屏宽 + 高 60~240」这一小类生效，
-            // 按钮（GradientDrawable）与卡片容器（ViewGroup）都不进这条。
-            if (narrowDecorPill) {
-                clear(view)
-                return true
             }
             view.background = AlphaForegroundDrawable(bg, SETTINGS_PILL_BG_LAYER_ALPHA)
             // fix14：**胶囊本体自己在 onDraw 里又铺一层不透明白。**
