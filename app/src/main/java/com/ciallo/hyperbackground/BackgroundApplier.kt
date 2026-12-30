@@ -2088,7 +2088,10 @@ object BackgroundApplier {
             val fg = view.foreground ?: return false
             // 已被包裹过的卡片仍算卡片：否则清底逻辑会把它当普通面板处理。
             if (fg is AlphaForegroundDrawable) return true
-            if (!fg.javaClass.name.contains("CardStateDrawable")) return false
+            // diag34：CardDrawable 与 CardStateDrawable 同族（安全中心卡片底板用前者），
+            // 只认后者会让前者的前景白底逃过「卡片通道」，落进普通面板分支。
+            val fgName = fg.javaClass.name
+            if (!fgName.contains("CardStateDrawable") && !fgName.contains("CardDrawable")) return false
             val sampled = sampleDrawableColor(fg) ?: return false
             return Color.alpha(sampled) == 255
         }
@@ -2129,7 +2132,17 @@ object BackgroundApplier {
             // 它们的 background 是 MIUIX 自绘的 RoundRectDrawable，画进 1x1 位图
             // 往往采样不可靠（圆角大于画布时画不出来）。所以这类「已知白卡片容器」
             // 直接按 id/类名认定，不再依赖采样颜色。
-            val knownWhiteCard = KNOWN_WHITE_CARD_IDS.contains(idName) || cls.contains("cardview")
+            // diag34：MIUIX 自绘底板（CardDrawable / CardStateDrawable）画进 8x8 位图采样
+            // 永远拿不到真实色（实测采样 #FF000000，而像素是纯 #FFFFFFFF）——
+            // 安全中心「应用管理」首页的功能卡片区 `LinearLayout [1128x268] bg=CardDrawable`
+            // 就是这么被采样判据整条漏掉的（diag32 日志：top_container 已清成 alpha=60，
+            // 白由它的子层 CardDrawable 不透明底绘制）。所以按 drawable 类型直接认定，
+            // 与 diag8/diag10 对 CardStateDrawable 的处理同一原则：自绘 drawable 不信采样。
+            val miuixOpaqueCard = bg.javaClass.name.lowercase().let {
+                it.contains("carddrawable") || it.contains("cardstatedrawable")
+            }
+            val knownWhiteCard = miuixOpaqueCard ||
+                KNOWN_WHITE_CARD_IDS.contains(idName) || cls.contains("cardview")
             if (!knownWhiteCard) {
                 val color = sampleDrawableColor(bg) ?: return
                 if (Color.alpha(color) != 255) return
