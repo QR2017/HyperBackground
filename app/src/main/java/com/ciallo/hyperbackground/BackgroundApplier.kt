@@ -2608,8 +2608,29 @@ object BackgroundApplier {
                     "textview")) return
             val screenW = activity.resources.displayMetrics.widthPixels
             if (screenW <= 0) return
-            if (view.width <= 0 || view.width < screenW * 0.78f) return
+            if (view.width <= 0) return
             if (view.height < 80 || view.height > 700) return
+            // fix17：**两列布局的卡片根本不是「整行」，78% 屏宽这道门把它们全挡在门外。**
+            //
+            // fix16 日志（19:0x）的 `cand:` 计数是直接证据 —— 探测一条没漏，判据一次没过：
+            //  · 隐私与安全 `LinearLayout#behavior_camera [546x256] kids=2 c=#FFFFFFFF bg=GradientDrawable`（85 次）
+            //  · 隐私与安全 `LinearLayout#behavior_mic    [546x256] kids=2 c=#FFFFFFFF bg=GradientDrawable`（82 次）
+            //  · 声音与触感 `HyperCellLayout [547x271] kids=3 c=#FFFFFFFF bg=GradientDrawable`（264 次）
+            // 三者的层栈父级都是 `LinearLayout [1128x284] bg=ColorDrawable argb=#00000000 alpha=0`
+            // —— **外层全透明，白全在内层这两列卡片上**。而 546/1200 = 45.5%，离 78% 差得远。
+            //
+            // 所以补一条「网格卡片」支路，条件同时满足才放行（比整行判据更严，不是放宽）：
+            //  · 宽 ≥ 34% 屏宽（两列卡片下界）、高 ≥ 200（是卡片不是细条）；
+            //  · bg 是卡片/圆角类底板（GradientDrawable / SmoothContainer / MIUIX Card）；
+            //  · 必须是装着子 View 的 ViewGroup（真卡片才有内容，纯色块不算）。
+            // 颜色判据（不透明 + 中性 + min≥225）照旧由下面统一把关，不在这里放松。
+            val bgClsLower = bg.javaClass.name.lowercase()
+            val cardLikeBg = containsAny(
+                bgClsLower, "gradientdrawable", "smoothcontainer", "carddrawable", "cardstatedrawable")
+            val wideRow = view.width >= screenW * 0.78f
+            val gridCard = view.width >= (screenW * 0.34f).toInt() && view.height >= 200 &&
+                cardLikeBg && view is ViewGroup && view.childCount > 0
+            if (!wideRow && !gridCard) return
             val idName = resourceEntryName(activity, view.id)
             // diag23 实测：白卡片（CardView#view_corner / view_high_light_root /
             // recommendLayout / line_layout / l_highlight）连采样都没通过——
