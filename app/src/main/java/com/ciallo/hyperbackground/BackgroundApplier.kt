@@ -1704,6 +1704,12 @@ object BackgroundApplier {
                 if (rememberedVisibility != Int.MIN_VALUE) rememberedVisibility else backgroundView.visibility,
                 media)
             fragment.setAdditionalInstanceField(DEVICE_SESSION, session)
+            // fix6：**「我的设备」页从来没跑过任何白底清理。**
+            // 它走 device 通道（只负责把图挂到 mBgEffectView 下面），
+            // 而 clearSettingsPageSurfaces / 自绘抑制只在 global 通道的 refresh() 里跑，
+            // 于是 fix5 日志里这一页 78/90 纯白，白全来自 MiuiDeviceNameCard /
+            // MiuiVersionNameCard / device_params(#C0FFFFFF) / HyperCellLayout 的 CardStateDrawable。
+            if (activity != null) attachDeviceCleanup(activity, session)
             media.onFirstFrame = {
                 if (fragment.getAdditionalInstanceField(DEVICE_SESSION) === session &&
                     !media.loadFailed && media.parent === parent && backgroundView.parent === parent) {
@@ -1772,10 +1778,149 @@ object BackgroundApplier {
     }
 
     private fun removeDeviceView(session: DeviceSession, restoreBackground: Boolean) {
+        session.layoutListener?.let { listener ->
+            try {
+                session.observedRoot?.viewTreeObserver?.takeIf { it.isAlive }
+                    ?.removeOnGlobalLayoutListener(listener)
+            } catch (_: Throwable) {
+            }
+        }
+        session.layoutListener = null
+        for (i in session.clearedViews.indices) {
+            try {
+                session.clearedViews[i].background = session.clearedOriginal[i]
+            } catch (_: Throwable) {
+            }
+        }
+        session.clearedViews.clear()
+        session.clearedOriginal.clear()
+        for (i in session.cardViews.indices) {
+            try {
+                session.cardViews[i].foreground = session.cardOriginal[i]
+            } catch (_: Throwable) {
+            }
+        }
+        session.cardViews.clear()
+        session.cardOriginal.clear()
         val parent = session.media.parent as? ViewGroup
         if (parent != null) parent.removeView(session.media)
         session.media.dispose()
         if (restoreBackground) session.backgroundView.visibility = session.originalVisibility
+    }
+
+    /**
+     * device 通道的白底清理（fix6）。
+     *
+     * 只做三件已被 fix5 日志直接指认的事，不做通用外扩：
+     *  ① 登记「我的设备」页的自绘白卡片（MiuiDeviceNameCard / MiuiVersionNameCard /
+     *     MiuiMemoryCard / MiuiGuaranteeCard / BaseDeviceCardItem）到 SelfDrawnSurfaceSuppressor；
+     *  ② 把大面积中性白面板（`device_params` 的 #C0FFFFFF 1128x1179）清成透明 ——
+     *     判据直接用全局统一的 isSettingsWashSurface，不另定阈值；
+     *  ③ 摘掉卡片 fg 底板（CardDrawable / CardStateDrawable 同族），与设置类路径同一原则。
+     * 全部改动记在 DeviceSession 里，removeDeviceView 时整体还原。
+     */
+    private fun attachDeviceCleanup(activity: Activity, session: DeviceSession) {
+        if (!isLightModeActivity(activity)) return
+        val content = try {
+            activity.findViewById<View>(android.R.id.content)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        session.observedRoot = content
+        fun scan() {
+            SelfDrawnSurfaceSuppressor.attach(activity, content)
+            clearDeviceSurfaces(activity, content, session, 0)
+            // 顶部 ActionBar 容器也是白条来源（`action_bar_container [1200x490] #FFE3E1DB`），
+            // 与 global 通道保持同一处理：只清 action bar 自己的背景，不碰内容层。
+            clearDeviceActionBars(activity, content, session, 0)
+        }
+        scan()
+        try {
+            val observer = content.viewTreeObserver
+            if (observer.isAlive) {
+                val listener = ViewTreeObserver.OnGlobalLayoutListener {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - session.lastScanAt < 200L) return@OnGlobalLayoutListener
+                    session.lastScanAt = now
+                    scan()
+                }
+                session.layoutListener = listener
+                observer.addOnGlobalLayoutListener(listener)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearDeviceSurfaces(
+        activity: Activity,
+        view: View?,
+        session: DeviceSession,
+        depth: Int,
+    ) {
+        if (view == null || depth > 32) return
+        if (view.visibility != View.VISIBLE) return
+        if (view === session.media) return
+        val bg = view.background
+        if (bg != null && bg !is AlphaForegroundDrawable && isSettingsWashSurface(activity, view)) {
+            session.clearedViews.add(view)
+            session.clearedOriginal.add(bg)
+            view.background = null
+        }
+        val fg = view.foreground
+        if (fg != null && fg !is AlphaForegroundDrawable) {
+            val name = fg.javaClass.name.lowercase()
+            if (name.contains("cardstatedrawable") || name.contains("carddrawable")) {
+                session.cardViews.add(view)
+                session.cardOriginal.add(fg)
+                view.foreground = null
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                clearDeviceSurfaces(activity, view.getChildAt(i), session, depth + 1)
+            }
+        }
+    }
+
+    /**
+     * device 通道的 ActionBar 清底（独立于 LayerSession.clearActionBarSurfaces）。
+     *
+     * 不能直接调后者：它在 LayerSession 里，依赖那一层的 `media` / `clear()` /
+     * `actionBarSurfaces` 记账。这里只做 device 页需要的那一小部分。
+     */
+    private fun clearDeviceActionBars(
+        activity: Activity,
+        view: View?,
+        session: DeviceSession,
+        depth: Int,
+    ) {
+        if (view == null || depth > 8 || view === session.media) return
+        val idName = resourceEntryName(activity, view)
+        val cls = view.javaClass.name.lowercase()
+        val isActionBar = idName.contains("action_bar") || idName.contains("app_bar") ||
+            cls.contains("actionbaroverlaylayout") || cls.contains("actionbarmovablelayout") ||
+            cls.contains("actionbarcontainer") || cls.contains("appbarlayout") ||
+            cls.contains("collapsingtoolbarlayout")
+        if (isActionBar && view.background != null) {
+            session.clearedViews.add(view)
+            session.clearedOriginal.add(view.background)
+            view.background = null
+        }
+        // MIUIX 的 ActionBarContainer 还会在 primaryBackground 上画一层白。
+        if (cls.contains("actionbarcontainer")) {
+            try {
+                val current = view.callMethod("getPrimaryBackground")
+                if (current != null) {
+                    view.callMethod("setPrimaryBackground", null)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                clearDeviceActionBars(activity, view.getChildAt(i), session, depth + 1)
+            }
+        }
     }
 
     private fun stopOriginalShader(fragment: Any?, backgroundView: View) {
@@ -1902,7 +2047,15 @@ object BackgroundApplier {
                 }
                 return
             }
-            val allowed = if (settings) {
+            // fix6：**这里原来写的是 `settings`，而 `settings` 只包括四个设置类包。**
+            // fix4 加了 WASH_EXTRA_PACKAGES（账号 / 移动网络 / 设备互联 / 桌面 / 电量），
+            // 但只改了「装不装 setBackground hook」的门禁，没改这条分派 ——
+            // 于是那些包虽然装上了 hook，主清理路径依旧是通用 clearPageSurfaces，
+            // 永远走不到 clearSettingsPageSurfaces / 自绘抑制。
+            // 日志是直接证据：账号与设备互联的 `adaptedCards=0 wrappedRowBg=0 onDrawSuppressed=0/0`，
+            // 而安全中心（本来就在 isSettingsStylePackage 里）是 `adaptedCards=152 wrappedRowBg=23 onDrawSuppressed=19/3`。
+            val washPkg = isWashCleanupPackage(activity.packageName)
+            val allowed = if (washPkg) {
                 settingsCleanupAllowedFor(activity.packageName)
             } else {
                 layoutCleanupAllowedFor(activity.packageName)
@@ -1912,7 +2065,7 @@ object BackgroundApplier {
                 return
             }
             sampledColors.clear()
-            if (settings) {
+            if (washPkg) {
                 clearSettingsPageSurfaces(activity, root, root, 0)
                 SelfDrawnSurfaceSuppressor.attach(activity, root)
             } else {
@@ -2006,7 +2159,8 @@ object BackgroundApplier {
             val listener = ViewTreeObserver.OnGlobalLayoutListener {
                 val observed = observedRoot
                 val activity = observedActivity
-                val settings = activity != null && isSettingsStylePackage(activity.packageName)
+                // fix6：与 refresh() 的分派保持一致，否则 200ms 重扫会把刚清掉的又按通用规则跳过。
+                val settings = activity != null && isWashCleanupPackage(activity.packageName)
                 // 设置首页只做卡片半透明化，不做容器清底（容器已由 clearNamed 处理）。
                 val cardsOnly = settings && homeMode
                 val cleanupAllowed = when {
@@ -2573,5 +2727,13 @@ object BackgroundApplier {
         val backgroundView: View,
         val originalVisibility: Int,
         val media: BackgroundMediaView,
-    )
+    ) {
+        val clearedViews = ArrayList<View>()
+        val clearedOriginal = ArrayList<Drawable>()
+        val cardViews = ArrayList<View>()
+        val cardOriginal = ArrayList<Drawable>()
+        var observedRoot: View? = null
+        var layoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+        var lastScanAt = 0L
+    }
 }

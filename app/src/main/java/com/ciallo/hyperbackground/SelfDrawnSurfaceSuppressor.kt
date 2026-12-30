@@ -58,6 +58,26 @@ internal object SelfDrawnSurfaceSuppressor {
         "childscrollsupportrecyclerview",
     )
 
+    /**
+     * 「我的设备」页的自绘白卡片（fix6）。
+     *
+     * 2026-12-30 fix5 日志里同一页 78/90 纯白，权重最大的全是这一类：
+     * `MiuiDeviceNameCard#device_name_card_view [1128x152]`、`MiuiVersionNameCard`、
+     * `MiuiMemoryCard`、`MiuiGuaranteeCard`、`BaseDeviceCardItem` —— 视图树里 `bg=null / fg=null`，
+     * 却采到 `#FFFFFFFF`。数学上 0.6 的图叠在 `#FFF3F3F3` 窗底最高只到 `#FAFAFA`，
+     * 所以纯白只能是它们自己 onDraw 里铺的。
+     *
+     * 这些类不在设置首页那条「剥 ItemDecoration + 清底」的覆盖范围内
+     * （它们不是 HyperCellLayout，也没有可剥的装饰器），只能走行级 onDraw 跳过。
+     */
+    private val DEVICE_CARD_HINTS = listOf(
+        "miuidevicenamecard",
+        "miuiversionnamecard",
+        "miuimemorycard",
+        "miuiguaranteecard",
+        "basedevicecarditem",
+    )
+
     @Volatile
     var suppressedTargets = 0
         private set
@@ -102,9 +122,29 @@ internal object SelfDrawnSurfaceSuppressor {
         ) return true
         // 设置包的白底已经在 diag21~diag24 通过「剥 ItemDecoration + 清底」解决，
         // 不要再叠加行级 onDraw 抑制（那会把卡片轮廓和按压态一起抹掉）。
-        // 行级抑制只给安全中心 / 主题壁纸这类「没有可剥装饰器」的同型页面用。
-        if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) return false
+        //
+        // fix6：但设置包里的「我的设备」页是个例外 —— 它的白卡片是 MiuiDeviceNameCard /
+        // MiuiVersionNameCard 这类专用类，不是 HyperCellLayout，剥装饰器管不到；
+        // fix5 日志里这一页 78/90 纯白就是这个原因。所以这里不再一律 return false，
+        // 而是只放行 [DEVICE_CARD_HINTS] 这个很窄的白名单（仍要求 bg/fg 都为空）。
+        if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) {
+            return isDeviceCardRow(activity, view)
+        }
         return isSelfDrawnRow(activity, view) || isSelfDrawnFullScreenContainer(activity, view)
+    }
+
+    /** 「我的设备」页的专用白卡片：类名命中白名单 + 无背景 + 整行尺寸。 */
+    private fun isDeviceCardRow(activity: android.app.Activity, view: View): Boolean {
+        if (view !is ViewGroup) return false
+        if (view.background != null || view.foreground != null) return false
+        val screenW = activity.resources.displayMetrics.widthPixels
+        if (screenW <= 0) return false
+        if (view.width < (screenW * 0.60f).toInt()) return false
+        if (view.height < 40 || view.height > 1200) return false
+        val cls = view.javaClass.name.lowercase()
+        if (DEVICE_CARD_HINTS.none { cls.contains(it) }) return false
+        noteRegistered(view, "DEV")
+        return true
     }
 
     /**
