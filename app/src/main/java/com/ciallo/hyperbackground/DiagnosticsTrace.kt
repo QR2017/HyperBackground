@@ -142,6 +142,7 @@ internal object DiagnosticsTrace {
         "com.milink.service",   // 设备互联
         "com.xiaomi.account",   // 小米账号
         "com.android.phone",    // 移动网络运营商
+        "com.android.thememanager", // 系统个性化 / 在线主题（fix8：用户反馈的两处都不在旧白名单里）
     )
 
     private val WATCHED_PAGE_TOKENS = listOf(
@@ -159,8 +160,10 @@ internal object DiagnosticsTrace {
         "launcher", "desktop", "homepage",
         // 声音与触感
         "sound", "haptic", "vibrat",
-        // 隐私与安全
-        "privacy",
+        // 隐私与安全（含「权限使用记录」PermissionUsageRecordActivity）
+        "privacy", "permission", "usage",
+        // 系统个性化 / 在线主题
+        "personalize", "online", "theme",
         // 小米澎湃AI
         "hyperai", "superassistant", "aiassistant", "xiaoi", "aihome",
     )
