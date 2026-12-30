@@ -288,7 +288,7 @@ internal object DiagnosticsTrace {
         // diag38 的日志证明我自己新加的「签名变了就不拍」把页面全挡掉了：
         // schedule() 在 decor=0x0（刚 resume 还没布局）时执行，尺寸 0x0 进了签名，
         // 400ms 后变 1200x2608 ⇒ 永远"变页"⇒ 四个包只有 PAGE 行、零 trace。
-        val key = pageKey(activity)
+        // diag40：pageKey 只用于写进 trace 头（归属），**不再参与放行判断**。
         // diag30：删掉 `if (lastSignature[activity] == sig) return` 这个静默门。
         // 它配合旧版「只按文字取签名」，让同一 Activity 内换页的签名全是空串，
         // 第二页起一律被当成重复直接 return —— 这就是连续几份日志只有第一页的真因。
@@ -303,16 +303,23 @@ internal object DiagnosticsTrace {
         watchContentChange(activity)
         val packageName = activity.packageName
         val activityName = activity.javaClass.name
+        // diag40：**不再拿 pageKey 当「不拍」的门**。
+        //
+        // diag39 的日志又抓到了同一个坑的第三次形态：pageKey 在 `decor=0x0`
+        // （页面刚 resume、文字还没 inflate 完）时就取了一次，等 postDelayed 回调真跑时
+        // 布局已完成、pageKey 自然不一样 ⇒ 每次快照都被「换页了」挡掉。
+        // 铁证：`com.android.phone` 的 MobileNetworkSettings 有 2 条 PAGE（decor 0x0 → 1200x2608）
+        // 却零 trace；`com.xiaomi.account` 的 AccountSettingsActivity 同样 3 条 PAGE 零 trace。
+        // 而 MiuiSoundSettingsActivity / PrivacySafetyActivity 能拍到的唯一原因，
+        // 是它们 schedule 时布局已经稳了。
+        //
+        // 根本原因是我把「证据归属」错当成了「要不要拍」。归属问题其实早就解决了：
+        // trace 头部有 pageKey= 与 activity=，我自己读日志时能看出这是哪一页。
+        // 诊断代码宁肯多拍几张、也不该再把证据掐掉。
         for (delay in SNAPSHOT_DELAYS) {
             mainHandler.postDelayed({
-                // 页面已经换走（pageKey 变了）就不再拍，避免旧页快照挂到新页名下。
-                // 用 pageKey 而不是尺寸签名：0x0 → 1200x2608 是布局完成，不是换页。
                 if (activity.isDestroyed) return@postDelayed
                 if (activity.window?.decorView == null) return@postDelayed
-                if (key.isNotEmpty()) {
-                    val nowKey = pageKey(activity)
-                    if (nowKey.isNotEmpty() && nowKey != key) return@postDelayed
-                }
                 runCatching { dump(activity, packageName, activityName, delay) }
                     .onFailure { HookRuntime.log("[HyperBG-trace] dump failed: $it") }
             }, delay)
