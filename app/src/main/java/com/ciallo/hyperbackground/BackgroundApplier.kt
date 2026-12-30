@@ -2786,6 +2786,65 @@ object BackgroundApplier {
             if (view.width < minWidth) {
                 return pillMiss(view, "narrow ${view.width}/$minWidth")
             }
+            // fix21：**两列布局里的半透明白「信息卡」不是装饰条，也不是不透明白卡。**
+            //
+            // fix19 日志（移动网络 MobileNetworkSettings）的视图树一次就对上用户描述：
+            //   LinearLayout [1200x527]
+            //     ├─ LinearLayout#sim_info   [546x341] bg=SmoothContainerDrawable #88FFFFFF alpha=136  (53% 白)
+            //     └─ RelativeLayout#extra_info [546x149] bg=SmoothContainerDrawable #9DFFFFFF alpha=157 (62% 白)
+            // `extra_info` 就是用户说的「话费信息卡」，546/1200 = 45.5%，高 341 又超过胶囊通道 240 上限，
+            // 且 `extra_info` 里带着 `#red_dot` 被 `childCount>0` 判成“真卡片”—— 两条都在门外，所以一直白着。
+            //
+            // 它俩的共同点：**SmoothContainerDrawable + 半透明白**，压在壁纸上，只是一个信息底板，
+            // 不需要 53%~62% 的白。处理与胶囊一致（包低 alpha 壳），但判据独立、不放松颜色：
+            //  · SmoothContainerDrawable + **有 id**（排除匿名容器，1056x120 那类行是空 id）；
+            //  · 宽 ≥ 35% 屏宽、高 100~420（两列卡片量级：341 / 149）；
+            //  · 采样是半透明白，或采样失效（MIUIX 自绘常回不透明黑）才按类型认定。
+            val infoId = resourceEntryName(activity, view.id)
+            val infoCard = view is ViewGroup && bgClsName.contains("smoothcontainer") &&
+                infoId.isNotEmpty() &&
+                view.width >= (screenW * 0.35f).toInt() && view.height in 100..420
+            if (infoCard) {
+                val c0 = sampleDrawableColor(bg)
+                val a0 = if (c0 == null) -1 else Color.alpha(c0)
+                val nearWhite0 = c0 != null && run {
+                    val r0 = Color.red(c0)
+                    val g0 = Color.green(c0)
+                    val b0 = Color.blue(c0)
+                    maxOf(r0, g0, b0) - minOf(r0, g0, b0) <= 14 && minOf(r0, g0, b0) >= 190
+                }
+                val okSample = c0 != null && (
+                    (a0 in 40..250 && nearWhite0) ||
+                        // fix21b：**采样常把半透明白弄成不透明纯白。**
+                        // cand 行 700 次全是 `c=#FFFFFFFF`，而视图树里 extra_info 是 `#9DFFFFFF`(62%)。
+                        // 不透明纯白本身就是「白底板」的铁证，不该当落选理由。
+                        (a0 >= 250 && nearWhite0)
+                    )
+                val brokenSample = c0 == null || run {
+                    val mx0 = maxOf(Color.red(c0), Color.green(c0), Color.blue(c0))
+                    Color.alpha(c0) >= 250 && mx0 <= 40
+                }
+                if (okSample || brokenSample) {
+                    BackgroundApplier.pillHitCount++
+                    BackgroundApplier.whiteRowWrapCount++
+                    synchronized(BackgroundApplier.pillHitLog) {
+                        if (BackgroundApplier.pillHitLog.size >= 16) {
+                            BackgroundApplier.pillHitLog.removeAt(0)
+                        }
+                        BackgroundApplier.pillHitLog.add(
+                            "card:" + view.javaClass.name.substringAfterLast('.') + '#' + infoId +
+                                "[${view.width}x${view.height}] a=$a0 " +
+                                (if (okSample) "sampled" else "byType"))
+                    }
+                    // 幂等：已经是我们的壳就不再套第二层（宿主换背景时会回到原 drawable，
+                    // 下一帧再进来重新包 —— 与 fix19 对 SIM 条的处理同一思路）。
+                    if (view.background !is AlphaForegroundDrawable) {
+                        view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
+                        view.invalidate()
+                    }
+                    return true
+                }
+            }
             if (view.height < 60 || view.height > 240) {
                 return pillMiss(view, "height ${view.height}")
             }
