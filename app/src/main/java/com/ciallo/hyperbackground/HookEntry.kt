@@ -110,6 +110,14 @@ class HookEntry : XposedModule() {
             hookApplicationPreload()
         }
 
+        // diag36：设置类包（设置 / 安全中心 / 主题壁纸 / 小米设置）的整屏白底板
+        // 会在 RecyclerView 回收重绑时被重新设回去（diag35 日志里同一页在 3/15 与 15/15 之间反复）。
+        // 布局重扫是 200ms 节流，中间必然留下白屏窗口。
+        // 沿用联系人通道的成熟解法：hook View.setBackground，设置完立即清。
+        if (BackgroundApplier.isSettingsStylePackageName(packageName)) {
+            hookSettingsViewBackground()
+        }
+
         if (contacts) {
             hookContactsActivity(classLoader)
             hookDialpadLayout(classLoader)
@@ -223,6 +231,42 @@ class HookEntry : XposedModule() {
     // 联系人列表项随 RecyclerView 回收重绑（拨号盘输入过滤、快速滚动）会重新 setBackground
     // 恢复不透明底色，等全局布局/绘制前扫描会有延迟白块。直接 hook View.setBackground，在设置后
     // 立即清除不透明中性色底色——只在背景变化时触发，比每帧遍历轻量，且无延迟。
+    /**
+     * diag36：设置类包专用的 View.setBackground 回调。
+     *
+     * 为什么需要：清底目前只挂在 OnGlobalLayoutListener（200ms 节流）上，
+     * 宿主 RecyclerView 重绑把白底设回去的时刻不受我们控制，
+     * 两次布局回扫之间必然存在一个「白已设回、还没清」的窗口（diag35 实测能看到反复白/清）。
+     * 在 setBackground 之后立即清，把这个窗口压到 0。
+     *
+     * 具体的几何 + 配色判据全在 BackgroundApplier.isSettingsWashSurface 里，
+     * 与布局扫描共用同一套，不会因为两处阈值不一致而「扫描放行、回调拦下」。
+     */
+    private fun hookSettingsViewBackground() {
+        try {
+            val callback: HookRuntime.LegacyHookParam.() -> Unit = cb@{
+                val view = thisObject as? View ?: return@cb
+                val newBg = args[0]
+                // 自己设的透明占位（或已经清成 null）跳过，避免递归。
+                if (newBg == null) return@cb
+                if (newBg is android.graphics.drawable.ColorDrawable &&
+                    newBg.color == android.graphics.Color.TRANSPARENT
+                ) return@cb
+                BackgroundApplier.onSettingsViewBackgroundChanged(view)
+            }
+            hookMethod(View::class.java, "setBackground", Drawable::class.java, after = callback)
+            hookMethod(
+                View::class.java,
+                "setBackgroundDrawable",
+                Drawable::class.java,
+                after = callback
+            )
+        } catch (_: Throwable) {
+            // View.setBackground 在所有进程都存在；只有设置类包会走到这里，
+            // 其它包的 onSettingsViewBackgroundChanged 会因包名不匹配直接 return。
+        }
+    }
+
     private fun hookContactsViewBackground() {
         try {
             val callback: HookRuntime.LegacyHookParam.() -> Unit = cb@{

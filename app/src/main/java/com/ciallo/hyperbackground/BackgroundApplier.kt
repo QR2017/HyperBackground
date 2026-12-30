@@ -97,6 +97,8 @@ object BackgroundApplier {
     @Volatile private var lastSkipReason = ""
     @Volatile private var decorationStripCount = 0
     @Volatile private var whiteRowWrapCount = 0
+    // diag36：View.setBackground 回调实际清掉的白色底板数（用于下次日志证明 hook 真的生效）。
+    @Volatile private var bgHookClearCount = 0
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -104,6 +106,7 @@ object BackgroundApplier {
     fun debugStats(): String =
         "adaptedCards=$cardAdaptCount clearedSurfaces=$surfaceClearCount " +
             "strippedDecorations=$decorationStripCount wrappedRowBg=$whiteRowWrapCount " +
+            "bgHookCleared=$bgHookClearCount " +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -235,6 +238,121 @@ object BackgroundApplier {
             packageName == BackgroundContract.PACKAGE_SECURITY_CENTER ||
             packageName == BackgroundContract.PACKAGE_THEME_MANAGER ||
             packageName == BackgroundContract.PACKAGE_MI_SETTINGS
+
+    /** HookEntry 用：本进程是否走「设置类」清理通道（据此决定要不要装 setBackground 回调）。 */
+    fun isSettingsStylePackageName(packageName: String?): Boolean =
+        isSettingsStylePackage(packageName)
+
+    /**
+     * diag36：设置类页面的白色底板会在 RecyclerView 回收重绑时被重新设回去。
+     *
+     * diag35 日志是直接证据：主题壁纸 `PersonalizeActivity` 在同一页面上来回跳——
+     * `3/15 pure=0`（container bg=null，我们清掉了）→ `15/15 pure=14`（container bg=#FFFFFFFF，宿主又设回来了）
+     * → `2/14 pure=0` → `15/15 pure=14`……反复四轮。
+     * 因为我们唯一的清理入口是 OnGlobalLayoutListener（200ms 节流），
+     * 宿主重绑不受我们控制，两次清理之间必然留下白屏窗口，用户看到的就是「白一下、清一下」的闪。
+     *
+     * 联系人 / 短信通道早就解决过同型问题：hook View.setBackground，设完立刻清（见 HookEntry）。
+     * 这里把同一手法扩到设置类包。只处理「整屏级白色底板」——几何与配色判据与
+     * [isSettingsWashSurface] 完全一致，因此不会碰开关 / 滑块 / 图标这类控件。
+     */
+    fun onSettingsViewBackgroundChanged(view: View?) {
+        if (view == null) return
+        try {
+            val activity = findActivity(view.context) ?: return
+            if (!isSettingsStylePackage(activity.packageName)) return
+            if (!settingsCleanupAllowedFor(activity.packageName)) return
+            if (!hasGlobalBackground(activity)) return
+            if (!isLightModeActivity(activity)) return
+            val content = activity.findViewById<View>(android.R.id.content) ?: return
+            if (view === content || !isDescendant(view, content)) return
+            if (isTransientPopup(view)) return
+            // 首次 bind 时 setBackground 往往发生在测量之前，view 宽高还是 0，
+            // 几何判据必然不成立。这种情况推迟到下一帧（那时宽高已知），
+            // 用 pending 去重防止反复 post 成循环。
+            if (view.width <= 0 || view.height <= 0) {
+                if (washPendingViews.put(view, true) == null) {
+                    view.post {
+                        washPendingViews.remove(view)
+                        if (view.background != null) onSettingsViewBackgroundChanged(view)
+                    }
+                }
+                return
+            }
+            if (!isSettingsWashSurface(activity, view)) return
+            // 复用所在层的清扫会话：它已经负责记录原背景，restore() 时能整体还原。
+            val session = (activity.getAdditionalInstanceField(GLOBAL_SESSION) as? LayerSession)
+                ?: (activity.getAdditionalInstanceField(HOME_SESSION) as? LayerSession)
+                ?: return
+            session.clear(view)
+            bgHookClearCount++
+            view.invalidate()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun isLightModeActivity(activity: Activity): Boolean {
+        val mode = activity.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        return mode != android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
+    /**
+     * 设置类页面「整屏级白色底板」的统一判据（diag35 定阈值，diag36 提成公共函数）。
+     *
+     * 主题壁纸实测是「三块 558x1198 纯白 ColorDrawable 竖排铺满整屏」：
+     * 宽度只占屏宽 46%（过不了 isSettingsTransparentSurface 的 94% 宽），
+     * 面积 21.4%（过不了原先写死的 28%）——两道判据同时漏掉，整屏因此全白。
+     * 所以设置包维持 28%（那边行 / 面板密度高，降阈值会误清正常面板），
+     * 主题壁纸 / 安全中心这类「大块预览卡片」降到 18%。
+     */
+    private fun isSettingsWashSurface(activity: Activity, view: View): Boolean {
+        val bg = view.background ?: return false
+        val metrics = activity.resources.displayMetrics
+        val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
+        if (screen <= 0L) return false
+        val screenW = metrics.widthPixels
+        if (screenW <= 0 || view.width < screenW * 0.30f) return false
+        val minAreaPercent =
+            if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) 28L else 18L
+        if (view.width.toLong() * view.height.toLong() < screen * minAreaPercent / 100L) return false
+        val color = sampleWashColor(bg) ?: return false
+        if (Color.alpha(color) < 100) return false
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+        if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
+        return minOf(r, g, b) >= 200
+    }
+
+    // 待下一帧重查的 view（首次 bind 时宽高为 0），同时充当去重标记。
+    private val washPendingViews =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<View, Boolean>())
+
+    // setBackground 回调可能每帧来很多次，采样结果按 ConstantState 缓存；上限 256 条避免长跑累积。
+    private val washSampledColors =
+        java.util.IdentityHashMap<android.graphics.drawable.Drawable.ConstantState, Int>()
+
+    private fun sampleWashColor(bg: Drawable): Int? = try {
+        if (bg is android.graphics.drawable.ColorDrawable) {
+            bg.color
+        } else {
+            val state = bg.constantState
+            if (state == null) null else washSampledColors[state] ?: run {
+                val copy = state.newDrawable().mutate()
+                val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                copy.setBounds(0, 0, 8, 8)
+                copy.draw(canvas)
+                val sampled = bmp.getPixel(4, 4)
+                bmp.recycle()
+                if (washSampledColors.size < 256) washSampledColors[state] = sampled
+                sampled
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
 
     fun applyHome(activity: Activity?) {
         if (activity == null) return
@@ -2050,28 +2168,12 @@ object BackgroundApplier {
         // 浅色下大面积「白色蒙版」：不是卡片、也不是控件，只是块白色/半透明白面板。
         // 典型样本：SubSettings「在查找其他设置吗」推荐面板 #line_layout，
         // bg=GradientDrawable #C0FFFFFF alpha=192，1130x1837 几乎半个屏，75% 白把下半页压白。
-        // 判据：面积 ≥ 屏幕 28% + 采样色接近中性 + 亮（minRGB ≥ 200）+ 有不透明度（alpha ≥ 100）。
-        private fun isSettingsLightWash(activity: Activity, view: View): Boolean {
-            val bg = view.background ?: return false
-            val metrics = activity.resources.displayMetrics
-            val screen = metrics.widthPixels.toLong() * metrics.heightPixels.toLong()
-            if (screen <= 0L) return false
-            // diag35：主题壁纸 PersonalizedActivity 实测是「三块 558x1198 纯白 ColorDrawable 竖排铺满整屏」，
-            // 宽度只占屏宽 46%（过不了 isSettingsTransparentSurface 的 94% 宽），
-            // 面积 21.4%（差 7 个点过不了本函数的 28%）—— 两道判据同时漏掉，整屏因此全白。
-            // 设置包维持 28%（那边行/面板密度高，降阈值会误清正常面板）；
-            // 主题壁纸 / 安全中心这类「大块预览卡片」降到 18%，只清真正占满视野的白板。
-            val minAreaPercent =
-                if (activity.packageName == BackgroundContract.PACKAGE_SETTINGS) 28L else 18L
-            if (view.width.toLong() * view.height.toLong() < screen * minAreaPercent / 100L) return false
-            val color = sampleDrawableColor(bg) ?: return false
-            if (Color.alpha(color) < 100) return false
-            val r = Color.red(color)
-            val g = Color.green(color)
-            val b = Color.blue(color)
-            if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
-            return minOf(r, g, b) >= 200
-        }
+        // 判据：面积 ≥ 屏幕 28%（设置包）/ 18%（其它设置类包）+ 采样色接近中性 +
+        // 亮（minRGB ≥ 200）+ 有不透明度（alpha ≥ 100）。
+        // diag36：判据提到 object 级 [isSettingsWashSurface]，与 setBackground 回调共用同一套，
+        // 避免「布局扫描放行、回调拦下」这种两处阈值不一致的坑。
+        private fun isSettingsLightWash(activity: Activity, view: View): Boolean =
+            isSettingsWashSurface(activity, view)
 
         // 整页容器：清成透明后由模块背景接管（trace 实测这些 id 存在于设置各页）。
         private val SETTINGS_PAGE_CONTAINERS = listOf(
