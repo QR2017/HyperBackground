@@ -110,6 +110,10 @@ object BackgroundApplier {
     @Volatile private var hookPending = 0
     // fix12：纯白窗口底被归一化成 #FFF3F3F3 的次数（隐私与安全页专用通道）。
     @Volatile private var windowNormalizedCount = 0
+    // fix13：胶囊通道命中率。fix12 日志里 `pill:` 一次都没出现，无法判断是
+    // 「采样拿不到色」还是「几何/类名被挡」——分开计数后下一份日志直接给出答案。
+    @Volatile private var pillTriedCount = 0
+    @Volatile private var pillHitCount = 0
     private val rowWrapLog = StringBuilder()
     @Volatile private var lastHostState = "?"
 
@@ -121,6 +125,7 @@ object BackgroundApplier {
             "hookIn=$hookVisits noAct=$hookNoActivity noSess=$hookNoSession " +
             "rowWrap=$hookRowWraps pending=$hookPending " +
             "winFixed=$windowNormalizedCount " +
+            "pillTest=$pillTriedCount pillHit=$pillHitCount " +
             SelfDrawnSurfaceSuppressor.debugStats() + " skip=$lastSkipReason" +
             (if (rowWrapLog.isEmpty()) "" else "\nrowBg=" + rowWrapLog.toString().trim())
 
@@ -2098,13 +2103,19 @@ object BackgroundApplier {
             // 卡片圆角与分组轮廓仍由原 drawable 保留。
             const val SETTINGS_CARD_LAYER_ALPHA = 60
             // 条目背景不透明白整体乘这个 alpha（0~255），与卡片底板保持一致。
-            const val SETTINGS_ROW_BG_LAYER_ALPHA = 60
+            // fix13：**60（23.5%）仍然偏白**。fix12 日志里被包过的行合成出来是
+            // `#FFE1DEE6` / `#FFF6F2F9` 这种「看着还是白底」的浅色 —— 用户点名的
+            // 「隐私与安全麦克风/相机」「移动网络 SIM 卡信息」就是这种壳。
+            // 压到 42（16.5%）：轮廓仍由原 drawable 的圆角/描边保留，背景图多透 7 个百分点。
+            const val SETTINGS_ROW_BG_LAYER_ALPHA = 42
             // fix12：大卡片（高 ≥ 240）不用 60 —— 23.5% 白本身就会让整块「看着像白底」。
             // 声音与触感三行铃声（HyperCellLayout#ringtone_settings_card [1200x568]）就是这个原因。
-            const val SETTINGS_CARD_BG_LAYER_ALPHA = 34
+            // fix13：34（13.3%）实测仍偏白，再降到 20（7.8%）。
+            const val SETTINGS_CARD_BG_LAYER_ALPHA = 20
             // fix12：半透明白胶囊 / 长条（按钮底板、SIM 能力条）。它们原本只有 40%~98% 白，
             // 再压一层会淡到看不见轮廓，所以只降到 30，保住圆角与描边。
-            const val SETTINGS_PILL_BG_LAYER_ALPHA = 30
+            // fix13：18（7%）。它们本来就是半透明装饰条，压到 18 依然能看出形状。
+            const val SETTINGS_PILL_BG_LAYER_ALPHA = 18
             const val SETTINGS_CARD_ORIGINAL = "hyperbg_settings_card_fg"
         }
 
@@ -2619,6 +2630,16 @@ object BackgroundApplier {
             val layerAlpha =
                 if (view.height >= 240) SETTINGS_CARD_BG_LAYER_ALPHA else SETTINGS_ROW_BG_LAYER_ALPHA
             view.background = AlphaForegroundDrawable(bg, layerAlpha)
+            // fix13：**包了壳还是纯白的行，白在它自己的 onDraw 里。**
+            //
+            // fix12 日志（移动网络 MultiSimInfoEditorActivity）末帧连片 `#FFFFFFFF`：
+            // `HyperCellLayout [1128x167]` 在 [600,1908] / [976,2075] / [600,2242] / [600,2409]
+            // 全是纯白，而它们的 bg 已经被包成半透明壳、fg 已经摘掉 ——
+            // 白只能画在 background 之上。这类行交给自绘抑制通道（只跳 onDraw，
+            // 子 View 由 dispatchDraw 继续画，内容与点击不受影响）。
+            if (knownWhiteCard && view.height in 80..700) {
+                SelfDrawnSurfaceSuppressor.suppressRowDraw(view)
+            }
         }
 
         /**
@@ -2638,24 +2659,47 @@ object BackgroundApplier {
             if (bgWrappedViews.contains(view)) return false
             val screenW = activity.resources.displayMetrics.widthPixels
             if (screenW <= 0) return false
-            if (view.width < (screenW * 0.35f).toInt()) return false
-            if (view.height < 40 || view.height > 200) return false
-            val color = sampleDrawableColor(bg) ?: return false
-            val alpha = Color.alpha(color)
-            if (alpha < 40 || alpha > 250) return false
-            val r = Color.red(color)
-            val g = Color.green(color)
-            val b = Color.blue(color)
-            if (maxOf(r, g, b) - minOf(r, g, b) > 12) return false
-            if (minOf(r, g, b) < 225) return false
+            // fix13：宽度门槛 35% → 40%（移动网络 SIM 能力条 516/1200 = 43% 才勉强够）；
+            // 高度 40~240（个性化「更多免费主题」长条 149、SIM 条 96）。
+            if (view.width < (screenW * 0.40f).toInt()) return false
+            if (view.height < 60 || view.height > 240) return false
+            // 有子 View 的容器不是装饰条：真卡片里装着图标和文字，装饰条是空的。
+            if (view is ViewGroup && view.childCount > 0) return false
+            BackgroundApplier.pillTriedCount++
+            val color = sampleDrawableColor(bg)
+            val translucentWhite = color != null && run {
+                val alpha = Color.alpha(color)
+                if (alpha < 40 || alpha > 250) return@run false
+                val r = Color.red(color)
+                val g = Color.green(color)
+                val b = Color.blue(color)
+                maxOf(r, g, b) - minOf(r, g, b) <= 14 && minOf(r, g, b) >= 200
+            }
+            // fix13：**采样拿不到色时的结构兜底。**
+            //
+            // fix12 日志直接证据：`pillHit` 计数为 0，而用户点名的两处明明是半透明白装饰条 ——
+            //  · 系统个性化底部：`Button#find_more_theme [1004x149] bg=GradientDrawable cs=GradientState argb=#C0FFFFFF alpha=192`
+            //  · 移动网络 SIM 能力条：`RatioSimImageView#sim1 [516x96] bg=SmoothContainerDrawable #6BFFFFFF alpha=107`
+            // 两者都过得了几何门槛，唯一卡住的就是 `sampleDrawableColor` 返回 null
+            // （MIUIX 这几个 drawable 的 constantState.newDrawable() 画不进 64x64 位图）。
+            // 所以采样失败时按 drawable 类型认定：GradientDrawable / SmoothContainerDrawable
+            // 是这几条装饰条的底板类型，配合「整行宽 + 矮 + 无子 View」三个结构条件，
+            // 不可能是内容卡片（内容卡片一定装着子 View）。
+            val bgName = bg.javaClass.name.lowercase()
+            val knownDecorType = bgName.contains("gradientdrawable") ||
+                bgName.contains("smoothcontainer")
+            if (!translucentWhite && !(color == null && knownDecorType)) return false
             bgWrappedViews.add(view)
             bgWrappedOriginals.add(bg)
             BackgroundApplier.whiteRowWrapCount++
+            BackgroundApplier.pillHitCount++
+            val alpha = if (color != null) Color.alpha(color) else -1
             BackgroundApplier.rowWrapLog.append("pill:")
                 .append(view.javaClass.name.substringAfterLast('.'))
                 .append('#').append(resourceEntryName(activity, view.id))
                 .append('[').append(view.width).append('x').append(view.height).append(']')
-                .append(" a=").append(alpha).append('\n')
+                .append(" a=").append(alpha)
+                .append(if (translucentWhite) "" else " byType").append('\n')
             if (BackgroundApplier.rowWrapLog.length > 600) BackgroundApplier.rowWrapLog.setLength(0)
             view.background = AlphaForegroundDrawable(bg, SETTINGS_PILL_BG_LAYER_ALPHA)
             return true

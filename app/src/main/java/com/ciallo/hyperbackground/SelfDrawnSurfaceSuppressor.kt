@@ -155,7 +155,31 @@ internal object SelfDrawnSurfaceSuppressor {
     }
 
     /** fix12：scrim 压到的不透明度（保留轮廓，背景图透出来）。 */
-    private val SCRIM_ALPHA = 0.18f
+    // fix13：0.18 实测**还不够**。fix12 日志（系统个性化）里这条遮罩在屏幕上采到
+    // `#FFF5F4F3`，而它底下正是窗口底 `#FFF3F3F3` ——
+    // 0xF3 + 0.18×(0xFF−0xF3) = 0xF5，数字完全对得上，说明「长白条」就是它自己的 18% 白。
+    // 这类 accessibility overlay 只是视觉镜像，不需要可见度，压到 0.04 等于看不见。
+    private val SCRIM_ALPHA = 0.04f
+
+    /**
+     * fix13：**行背景已经被包成半透明壳的行，仍要关掉它自己的 onDraw。**
+     *
+     * fix12 日志（移动网络 MultiSimInfoEditorActivity）里最刺眼的一批是纯 `#FFFFFFFF`：
+     * `HyperCellLayout [1128x167]` 在 [600,1908] / [976,2075] / [600,2242] 连续四行全白。
+     * 这些行的 `bg` 已经被 [BackgroundApplier] 包成 AlphaForegroundDrawable、
+     * `fg` 已被摘掉，可屏幕还是纯白 —— 白只能是控件自己在 onDraw 里画的，
+     * 而且**画在 background 之上**，把我们那层壳完全盖住。
+     *
+     * 原来 [isSelfDrawnRow] 要求 `background == null`，包过壳的行因此永远进不来。
+     * 这里给调用方一个显式入口：确认「这一行是被我们包过的整行卡片」后直接登记，
+     * 不做背景判空（壳是我们自己加的，不代表宿主没在 onDraw 里铺白）。
+     */
+    fun suppressRowDraw(view: View?): Boolean {
+        if (view == null || view !is ViewGroup) return false
+        if (view.width <= 0 || view.height <= 0) return false
+        noteRegistered(view, "ROWX")
+        return register(view)
+    }
 
     @Volatile
     var scrimRelaxedCount = 0
