@@ -201,6 +201,15 @@ internal object DiagnosticsTrace {
     /** 页面内容变化检测的节流时间。 */
     private var lastWatchAt = 0L
 
+    /**
+     * 快照归属校验（diag38）。
+     *
+     * diag37 日志里「小米账号 / 设备互联 / 通知与状态栏」只有 PAGE 行、一份 trace 都没有：
+     * 这些页在 1~2 秒内就切走了，而旧实现把 `isFinishing` 当成「别拍了」，
+     * 0ms/400ms 两次延迟快照全撞在切页瞬间被丢掉 —— 用户明明打开了页，日志里却是空的。
+     * 现在改成：只要窗口还在就拍，但每个延迟点先校验页面还是不是当初那一页（内容签名不变），
+     * 变了就不落盘 —— 既补上了被切页吞掉的证据，也不会把旧页的快照挂到新页名下。
+     */
     private val sampled = HashMap<String, Int>()
 
     fun install() {
@@ -273,7 +282,7 @@ internal object DiagnosticsTrace {
         // 有了它，「日志里没有应用设置」就只能有两种解释：页面没打开，或记账代码没跑到，
         // 不再是我靠层栈形状去猜（前几版猜错过）。
         ledger(activity)
-        if (isFinishing(activity)) return
+        if (activity.isDestroyed) return
         val sig = quickSignature(activity)
         // diag30：删掉 `if (lastSignature[activity] == sig) return` 这个静默门。
         // 它配合旧版「只按文字取签名」，让同一 Activity 内换页的签名全是空串，
@@ -291,6 +300,10 @@ internal object DiagnosticsTrace {
         val activityName = activity.javaClass.name
         for (delay in SNAPSHOT_DELAYS) {
             mainHandler.postDelayed({
+                // 页面已经换走（签名变了）就不再拍：否则这份快照会被误读成新页的证据。
+                if (activity.isDestroyed) return@postDelayed
+                if (activity.window?.decorView == null) return@postDelayed
+                if (quickSignature(activity) != sig) return@postDelayed
                 runCatching { dump(activity, packageName, activityName, delay) }
                     .onFailure { HookRuntime.log("[HyperBG-trace] dump failed: $it") }
             }, delay)
@@ -402,7 +415,9 @@ internal object DiagnosticsTrace {
     }
 
     private fun dump(activity: Activity, packageName: String, activityName: String, delay: Long) {
-        if (activity.isFinishing || activity.isDestroyed) return
+        // diag38：`isFinishing` 不再当停放条件。切页时 Activity 正在 finish，但窗口、
+        // 视图树、像素都还没有消失，这正是最值得拍的一刻（白闪全发生在这里）。
+        if (activity.isDestroyed) return
         val window: Window = activity.window ?: return
         val decor = window.decorView ?: return
         sampled.clear()
