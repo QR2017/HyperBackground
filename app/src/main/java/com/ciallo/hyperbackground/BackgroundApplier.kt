@@ -2470,6 +2470,19 @@ object BackgroundApplier {
         private fun clearSettingsPageSurfaces(activity: Activity, view: View?, root: View, depth: Int) {
             if (view == null || view === media) return
             if (view.visibility != View.VISIBLE) return
+            // fix16：**这两个页面的白不在任何 View 的 bg/fg 上，白在 RecyclerView 的 ItemDecoration 里。**
+            //
+            // fix14 日志（18:4x）层栈直接证据：
+            //  · 隐私与安全 [976,1727]：`LinearLayout [36,1644 1128x167] bg=LayerDrawable argb=#00000000 alpha=0`
+            //    → 子层 `LinearLayout [215,1651 818x152] bg=null`。**整行 bg 全透明**。
+            //  · 声音与触感 [976,1722]：`LinearLayout [36,1580 1128x284] bg=ColorDrawable argb=#00000000 alpha=0`，同样全透明。
+            // 两侧各留 36px 内缩、1128 宽 —— 这就是 MIUIX 的「圆角白卡片」形状，
+            // 而卡片形状只可能由 ItemDecoration.onDraw 画出来（行 View 自己全透明）。
+            //
+            // 为什么以前没剥：`stripItemDecorations` 只在 `adaptSettingsCardsOnly`（首页分支）里调用，
+            // 而这两个包走的是 `clearSettingsPageSurfaces`（二级页分支），**从来没剥过**。
+            // 日志里 `strippedDecorations=0` 就是这条的写照。
+            if (isLightMode(activity)) stripItemDecorations(view)
             val idName = resourceEntryName(activity, view.id)
             if (SETTINGS_PAGE_CONTAINERS.contains(idName)) {
                 clear(view)
