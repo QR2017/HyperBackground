@@ -4,131 +4,92 @@
 
 # HyperBackground
 
-### 为 HyperOS 3/4 打造的系统背景与外观自定义模块
+### 为 HyperOS 的系统设置换一张自己的底图
 
-[![release](https://img.shields.io/github/v/release/Solomonstery/HyperBackground?include_prereleases&label=release&color=blue)](https://github.com/Solomonstery/HyperBackground/releases)
-[![downloads](https://img.shields.io/github/downloads/Solomonstery/HyperBackground/total?label=downloads&color=brightgreen)](https://github.com/Solomonstery/HyperBackground/releases)
-[![lsposed downloads](https://img.shields.io/github/downloads/Xposed-Modules-Repo/com.ciallo.hyperbackground/total?label=LSPosed%20Downloads&color=8A2BE2)](https://github.com/Xposed-Modules-Repo/com.ciallo.hyperbackground/releases)
+[![release](https://img.shields.io/github/v/release/QR2017/HyperBackground?label=release&color=blue)](https://github.com/QR2017/HyperBackground/releases)
+[![downloads](https://img.shields.io/github/downloads/QR2017/HyperBackground/total?label=downloads&color=brightgreen)](https://github.com/QR2017/HyperBackground/releases)
 [![license](https://img.shields.io/badge/license-MIT-orange)](LICENSE)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white)
 ![Framework](https://img.shields.io/badge/Framework-LSPosed-8A2BE2)
-![ROM](https://img.shields.io/badge/ROM-HyperOS%203%2F4-orange)
-![Build](https://img.shields.io/badge/Build-Compose-4285F4)
+![ROM](https://img.shields.io/badge/ROM-HyperOS-orange)
 
 </div>
 
 ---
 
-HyperBackground 是一个面向 HyperOS 的 LSPosed 背景与外观自定义模块，用于为系统设置及部分 HyperOS 系统应用提供统一、可配置的自定义背景体验。
+一个 LSPosed 模块：给 HyperOS 的设置页和相关系统应用铺上你自己的背景图，顺便把那些挡住背景的白色/灰色底板清掉。
 
-> 当前最新发行版：**1.4.5-beta2**（Pre-release）
+> 当前版本：**1.4.8**（正式版）
 >
 > 包名：`com.ciallo.hyperbackground`
 >
-> 最低 Android 版本：**Android 13 / API 33**
+> 最低系统：**Android 13 / API 33**
 >
-> 当前开发基线：**HyperOS 4 / Android 17**
+> 开发基线：**HyperOS 4 / Android 17**
 >
-> 配置界面：**Kotlin + Jetpack Compose + Miuix KMP**
+> 配置界面：Kotlin + Jetpack Compose + Miuix KMP
 >
-> Hook 框架：**LibXposed API 102**
+> Hook 框架：LibXposed API 102
+
+## 这个分支在做什么
+
+这个仓库专门解决一件事：**浅色模式下背景看不见**。
+
+原项目在深色模式下效果很好，但系统切到浅色后，很多页面会盖上一层不透明或半透明的白色底板——设置分组、列表行、胶囊状信息条、各种卡片——背景图直接被糊掉。这个分支的工作就是把这些遮挡层逐页、逐控件地找出来，要么摘掉，要么改造成半透明，让背景透上来。
+
+已处理过的页面类型包括：设置主页、移动网络、声音与触感、隐私与安全、应用设置、主题壁纸、手机管家、省电管理、小米账号、设备互联等。判断依据不是包名硬编码，而是运行时读真实视图树的背景与层级。
+
+处理原则：
+
+- **只处理中性白/灰底板**，彩色控件、图标、开关一律保留。
+- **不动系统原生控件的行为**，只改绘制与透明度。
+- 登录、授权、锁屏凭据、支付、拨号、紧急呼叫、浮动窗口**完全不碰**。
+- 宿主会反复 `setBackground` 刷回来，所以摘底操作是幂等的，每帧都检查。
 
 ## 功能
 
-### 背景自定义
+### 背景通道
 
-- 设置主页、我的设备、全局背景、通讯录与拨号、短信五套独立背景通道，选图方式一致。
-- 设置主页支持独立图片，不强制继承全局背景。
-- “我的设备”支持图片、GIF、动态 WebP、MP4 和 WebM，并可恢复系统 RuntimeShader 动态背景。
-- 各套背景均支持透明度、模糊开关和模糊强度。
-- 全局背景覆盖 Settings 普通二级页面，并扩展到设备互联、电话设置、小米账号、主题壁纸、系统桌面、手机管家、省电管理、健康使用手机、短信等已适配页面。
-- MIUIX 二级页面支持透明顶栏与连续背景显示。
-- 对移动网络 `MobileNetworkSettings` 使用独立的背景宿主处理，避免背景被 MIUIX 页面转场容器一同移动。
-- 登录、授权、锁屏凭据、支付、拨号、紧急呼叫及浮动窗口保持系统原样。
+- 设置主页、我的设备、全局背景、通讯录与拨号、短信，五套独立通道，互不干扰。
+- 「我的设备」支持静态图、GIF、动态 WebP、MP4、WebM，也能一键恢复系统原生动态背景。
+- 每条通道独立调节透明度、模糊开关、模糊强度、亮度。
 
 ### 通讯录与拨号
 
-- 独立背景通道，通过 Hook `com.android.contacts` 注入，仅作用于拨号盘 / 联系人主界面，不影响详情、编辑等二级页面。
-- 「拨号盘与列表」适配：清除联系人列表、字母分组吸顶头等不透明中性底透出背景，深浅色行为一致，半透明层与彩色控件保留。
-- 拨号盘独立背景：可单独为拨号盘键盘区导入图片，与联系人整页背景叠加共存；支持等比缩放（1–200%）、纵向定位、四角圆角裁切，以及默认模式下键盘面板不透明度独立调节。
-- 「通讯录颜色」独立深浅色控件，与全局强制深浅色独立并存。
+- 独立背景，只作用于拨号盘和联系人主界面，详情页/编辑页保持原样。
+- 拨号盘可以单独设一张底图，叠加在整页背景上，支持缩放、纵向偏移、四角圆角裁切和键盘面板独立不透明度。
 
-### 自定义我的设备
+### 自定义「我的设备」
 
-- 「自定义我的设备」入口取代原「我的设备」通道，内含设备界面样式、动态背景与自定义 LOGO。
-- 设备界面样式支持「系统默认 / 样式1（教程卡）/ 样式2（鸿蒙卡）」；样式1、样式2 可分别导入机型图片、背景图片、LOGO，并逐项调节缩放、偏移、模糊、行间距、对齐与文案等参数。
-- 「动态背景」通道复用带预览的背景选图，静态背景支持透明度调节。
-- 系统默认样式下支持自定义 LOGO：可选「不保留 / 保留高级材质（导入 SVG/XML）」并调节缩放。
-- 所有选图入口统一为带预览对话框，可在对话框内预览、换图、清除。
+- 三种界面样式：系统默认 / 教程卡 / 鸿蒙卡。
+- 可导入机型图、背景图、LOGO，逐项调缩放、偏移、模糊、行间距、对齐和文案。
+- 系统默认样式下也能换 LOGO，支持 SVG/XML 高级材质。
 
 ### 设备信息覆盖
 
-- 覆盖设置各页面显示的手机型号、处理器、运行内存、电池、屏幕、分辨率、摄像头、系统 / Android 版本、存储、内核、基带、硬件等参数，仅改变设置页显示，不修改任何系统属性。
-
-### 主题与外观
-
-- 支持强制设置文字明暗模式与 Settings 应用深浅模式。
-- 模块界面支持 Monet 壁纸取色、12 色预设、HSV 调节，以及 `#RRGGBB` / `#AARRGGBB` 手动输入。
-- 模块外观支持独立背景、背景透明度、模糊和卡片透明度。
+设置页里显示的手机型号、处理器、内存、电池、屏幕、分辨率、摄像头、系统版本、存储、内核、基带等信息都可以改。**只改设置页的显示，不动任何系统属性。**
 
 ### 卡片与材质
 
-- 设置分组卡片支持自定义颜色、磨砂、柔光玻璃三种背景模式，浅色/深色独立配置颜色、模糊强度、不透明度与高光。
-- 「我的设备」自绘卡片、通知说明卡、蓝牙设备卡等独立卡片统一接入当前卡片样式，材质不可用时逐级回退。
-- MIUIX 弹窗在柔光玻璃模式下复用当前材质。
-- 卡片配置支持剪贴板导入导出与统一恢复默认。
-- 动态适配体系按内容自动识别独立卡片表面，卡片材质路由可扩展到 LSPosed 中勾选的其它应用。
-
-### 其它
-
-- 提供 Hook 读取记录，用于确认目标进程是否已执行 Hook 并读取全局背景。
-- 关于页提供版本检查、版本说明、更新日志、制作者信息、酷安和 GitHub 入口。
+- 设置分组卡片支持三种背景模式：自定义颜色、磨砂、柔光玻璃，深浅色分开配置。
+- 通知说明卡、蓝牙设备卡、「我的设备」自绘卡片统一走同一套材质。
+- 配置支持剪贴板导入导出、一键恢复默认。
+- 卡片材质路由可以扩展到 LSPosed 里另外勾选的应用（那些应用只给卡片和弹窗上材质，不加整页背景）。
 
 ### 随机背景
 
-- 通过图片 API 随机拉取背景图，与手动设置的背景互不影响——独立存储 `<slot>.random.bin`，关闭开关即刻恢复手动图。
-- 图片来源可自定义 API 地址（默认 uapis 随机图片接口），提供图片类别选择；二次元动漫默认强制手机竖图。
-- 作用范围支持设置主页 / 我的设备 / 全局 / 通讯录 / 模块自身背景（拨号盘渲染基准不同，不参与随机），默认折叠为一行、点击展开。
-- 槽位三态：不使用 / 随刷新 / 固定。「固定」的槽位仍显示当前随机图，但跳过「立刻更换」与开机自动换图。
-- 图片来源支持在线 API 与用户导入的本地图库；本地图库提供缩略图预览、多选及个别删除。
-- 换图时机可选「仅手动」「仅开机自动」「手动 + 开机」「打开页面时（下页生效）」。页面模式在当前页后台预取，下次打开同槽位页面时切换。
-- 每个背景通道详情页新增「导出当前图片」，将当前生效背景（随机优先）保存到相册 `Pictures/HyperBackground/`。
+- 从图片 API 随机取图，跟手动设置的背景互不覆盖，独立存储，开关一关立刻回到手动图。
+- 图片来源支持在线 API（可改地址、选类别）和本地图库（缩略图预览、多选、单个删除）。
+- 每个槽位三态：不使用 / 随刷新 / 固定。
+- 换图时机：仅手动 / 仅开机 / 手动+开机 / 打开页面时（后台预取，下次进同槽位生效）。
+- 每个通道详情页都能「导出当前图片」，存到相册 `Pictures/HyperBackground/`。
 
-## 1.4.4
+### 其它
 
-汇总 1.4.4-beta1 至 beta11 全部测试线，作为稳定版发布：
+- Hook 读取记录，用来确认目标进程到底有没有跑到 Hook。
+- 背景通道支持 `#RRGGBB` / `#AARRGGBB` 手输颜色、Monet 壁纸取色、12 色预设、HSV 微调。
 
-- 卡片背景体系：分组卡片支持自定义颜色、磨砂、柔光玻璃三种模式，浅色/深色独立配置；弹窗复用柔光材质；卡片配置支持导入导出与恢复默认。
-- 动态适配体系：内容驱动的通用卡片表面识别，卡片材质路由可扩展到 LSPosed 勾选的其它应用；新增底栏渐变与顶栏渐变设置。
-- 新增短信背景通道（主页会话列表与聊天页双通道）。
-- 「我的设备」新增 COS 样式与背景预加载，自绘卡片统一接入卡片材质路由。
-- 拨号盘独立背景重构：等比缩放、纵向定位、四角圆角裁切、键盘面板独立不透明度。
-- 功能与作用域两级控制：作用域管理页、一键重启作用域，完善 26 个作用域适配。
-- 设置页「配置」栏目、隐藏桌面图标、顶栏按钮常驻。
-- 修复蓝牙/通知卡片浅色漏接管、misettings 分组装饰器卡片失守、柔光切换闪烁、顶栏模糊层拦截触摸、我的设备黑帧、设置 UI 溢出等。
-
-## 1.4.3
-
-汇总 1.4.3-beta6 至 beta8 全部测试线，作为稳定版发布：
-
-- 全模块 Kotlin 化与 UI 结构调整。
-- 新增「随机背景」功能：通过图片 API 随机拉取背景图，与手动设置的背景互不影响，独立存储、按槽位生效、支持「仅手动 / 仅开机自动 / 手动 + 开机」三种换图时机、二次元动漫默认强制手机竖图。
-- 随机背景作用范围支持「不使用 / 随刷新 / 固定」三态，「固定」的槽位显示当前随机图但跳过刷新。
-- 每个背景通道详情页新增「导出当前图片」，将当前生效背景（随机优先）保存到相册。
-- 随机背景作用范围移除拨号盘（整屏宽度渲染基准与其它槽位不同），手动拨号盘背景不受影响，升级自动清理历史配置。
-
-> 完整历史更新记录见仓库中的 [CHANGELOG.md](CHANGELOG.md)。当前 HyperOS 桌面二级设置页由 Flutter/Rust 渲染，模块的 View 树背景注入对其无效；模块仅确保旧版桌面设置背景原本能生效的路径不被破坏。
-
-## 1.4.2
-
-汇总 1.4.2-beta1 至 beta11 全部测试线，作为稳定版发布：
-
-- 新增「通讯录与拨号」独立背景通道、拨号盘与列表适配、拨号盘独立背景（缩放 / 定位 / 圆角 / 不透明度）及「通讯录颜色」独立深浅色控件。
-- 移植自 HyperChanger：新增「自定义我的设备」（系统默认 / 教程卡 / 鸿蒙卡三种样式）、自定义 LOGO（支持 SVG/XML 高级材质）与「设备信息覆盖」（仅改变设置页显示）。
-- 「动态背景」并入「自定义我的设备」，所有选图入口统一为带预览对话框。
-- 升级 LibXposed API 至 102，原有背景注入体系不受影响。
-
-## 当前作用域
+## 作用域
 
 - `com.android.settings`
 - `com.android.contacts`
@@ -157,79 +118,47 @@ HyperBackground 是一个面向 HyperOS 的 LSPosed 背景与外观自定义模�
 - `com.miui.notes`
 - `com.miui.audiomonitor`
 
-普通 Settings 二级页面使用全局背景；设置主页、我的设备、通讯录与拨号、短信分别由独立通道控制。跨包作用域只处理已识别的全屏设置页面，敏感或临时窗口保持系统原样；非官方支持范围的应用仅加载卡片与弹窗材质，不启用整页背景、主题或文字颜色管线。
+普通设置二级页走全局背景；设置主页、我的设备、通讯录与拨号、短信各走独立通道。跨包作用域只处理已识别的全屏设置页面，敏感或临时窗口保持系统原样。
+
+## 已知限制
+
+**HyperOS 桌面二级设置页背景无效。** 这部分界面由 Flutter/Rust 自绘，不是 Android 原生 View 树，模块的 View 注入对它没有着力点。同页里的桌面包（`com.miui.home`）只能处理其中仍由 View 渲染的部分，Flutter 画出来的那块改不动。
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/Solomonstery/HyperBackground/releases) 下载 APK。
-2. 安装后在 LSPosed 中启用 HyperBackground。
-3. 勾选模块声明的作用域，并结束对应应用进程或重启设备。
-4. 打开 HyperBG 配置背景、透明度、模糊和外观选项。
+1. 去 [Releases](https://github.com/QR2017/HyperBackground/releases) 下载 APK。
+2. 安装后在 LSPosed 里启用模块。
+3. 勾选需要的作用域，然后结束对应应用进程（或重启手机）。
+4. 打开模块选图、调透明度/模糊。
 
 ## 签名
 
-从 1.3.6 起，Release APK 使用 GitHub Actions Secrets 注入的私有 PKCS#12 密钥签名，私钥和密码不会进入仓库或源码 ZIP。
+Release APK 由 GitHub Actions 使用 Secrets 注入的私有 PKCS#12 密钥签名，私钥和密码不进仓库。
 
-1.3.6 起使用的证书 SHA-256：
+证书 SHA-256：
 
 `A1:75:5A:BE:D4:13:5A:38:17:B0:D8:76:0F:40:BE:A5:D3:B7:00:1B:08:A8:29:EA:1D:3C:DA:90:FB:D4:4F:4B`
 
-由于 1.3.5 及更早版本使用旧签名，首次升级到 1.3.6 或更高版本需要备份配置并卸载旧版；1.3.6 之后的同签名发行版可以覆盖升级。
+本分支签名与原项目不兼容，首次安装需要先卸载原版。
 
-## 构建环境
+## 从源码构建
 
-- Java 17
-- Android SDK 37
-- Android Build Tools 36.0.0
-- Gradle 9.7.0
-- Android Gradle Plugin 9.3.1
-- Kotlin 2.4.10
-- Compose BOM 2026.08.00
-- Miuix KMP 0.9.3
+- Java 17 / Android SDK 37 / Build Tools 36.0.0
+- Gradle 9.7.0 / AGP 9.3.1 / Kotlin 2.4.10
+- Compose BOM 2026.08.00 / Miuix KMP 0.9.3
 
-Release 本地构建需要提供：
+需要提供：`HYPERBG_KEYSTORE_PATH`、`HYPERBG_KEYSTORE_PASSWORD`、`HYPERBG_KEY_ALIAS`、`HYPERBG_KEY_PASSWORD`，然后跑 `./build.sh`，产物在 `dist/`。
 
-- `HYPERBG_KEYSTORE_PATH`
-- `HYPERBG_KEYSTORE_PASSWORD`
-- `HYPERBG_KEY_ALIAS`
-- `HYPERBG_KEY_PASSWORD`
+日常构建走 GitHub Actions，`.github/workflows/build.yml` 会自动出包并发 Release。
 
-执行 `./build.sh`，产物位于 `dist/HyperBackground-v<version>.apk`。
+## 参考与来源
 
-## 仓库分支
+本项目基于 **[Solomonstery/HyperBackground](https://github.com/Solomonstery/HyperBackground)** 二次开发，原项目采用 MIT 协议。
 
-- `main`：当前可直接构建的源码。
-- `source-archives`：历史源码 ZIP；独立构建链选择版本号最高的源码包。
+本分支的改动集中在浅色模式遮挡层处理、日志诊断体系和若干页面的适配，UI 框架与大部分功能设计沿用原项目。原始版权归原作者及贡献者所有，详见 [LICENSE](LICENSE)。
 
-## 作者与反馈
-
-**苍簇**
-
-- 酷安：https://www.coolapk.com/u/18795532
-- GitHub：https://github.com/Solomonstery/HyperBackground
-- Issues：https://github.com/Solomonstery/HyperBackground/issues
-
-## 致谢
-
-本次 1.4.0 的 UI 与框架重构，得到了 **芥子**（[@1812z](https://github.com/1812z)）的大力支持，在此致以诚挚感谢。
+原项目地址：https://github.com/Solomonstery/HyperBackground
 
 ## License
 
-本项目的许可证见仓库中的 [LICENSE](LICENSE) 文件。
-
----
-
-## 本仓库说明（fork）
-
-本仓库是 [Solomonstery/HyperBackground](https://github.com/Solomonstery/HyperBackground) 的二次开发分支，
-目标：修复「系统处于浅色模式时自定义背景被不透明/半透明层遮挡」的问题。
-
-当前阶段：`1.4.6-diag1` 为诊断包，仅在原有代码基础上加了一条不影响既有行为的视图树追踪，
-用于定位浅色模式下具体遮挡层的资源 id 与背景色。
-
-- 追踪实现：`app/src/main/java/com/ciallo/hyperbackground/DiagnosticsTrace.kt`
-- 开关：模块偏好 `diag_trace_enabled`（默认开）
-- 输出：`/sdcard/HyperBG/trace-<包名>-<Activity>-<延迟>ms.txt`（经 `su` 复制；失败时回落 `/data/local/tmp/HyperBG`）
-- 编译开关：`app/build.gradle.kts` 中 `DIAG_TRACE`，正式修复后设为 `false`
-- 签名：本分支使用自有证书，与原版签名不兼容，安装前需卸载原版
-
+MIT，见 [LICENSE](LICENSE)。

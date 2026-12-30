@@ -244,13 +244,8 @@
     <string name="update_preview">当前为测试版 · 正式版最新</string>
     <string name="update_latest_stable">最新正式版 %1$s</string>
     <string name="update_failed">版本检查失败</string>
-    <string name="author">制作者 · 苍簇</string>
-    <string name="coolapk">酷安主页</string>
     <string name="github">GitHub</string>
-    <string name="donate">请作者喝咖啡</string>
-    <string name="donate_message">HyperBackground 一直免费，也不打算收费。如果它帮你省了点事，请我喝杯咖啡就好。</string>
-    <string name="donate_hint">微信扫码 · 也可截图后在微信「扫一扫」里从相册选取</string>
-    <string name="donate_voluntary">完全自愿，不影响模块的任何功能。</string>
+    <string name="about_reference">基于 Solomonstery 的 HyperBackground（MIT 协议）修改，本分支主要修复浅色模式下背景被遮挡的问题。</string>
     <string name="root_requested">正在请求 Root…</string>
     <string name="scope_restarted">作用域已重启</string>
     <string name="root_unavailable">无法调用 Root，请确认已授权</string>

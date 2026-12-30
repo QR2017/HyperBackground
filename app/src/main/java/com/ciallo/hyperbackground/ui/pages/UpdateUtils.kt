@@ -12,8 +12,8 @@ import java.net.URL
 // 不走 api.github.com（未认证每小时限 60 次，频繁触发 403），改用 releases/latest 的 302 重定向。
 // GitHub 会把 /releases/latest 重定向到 /releases/tag/vX.Y.Z，从 Location 头即可提取最新版本号。
 internal const val LATEST_RELEASE_URL =
-    "https://github.com/Solomonstery/HyperBackground/releases/latest"
-internal const val RELEASES_URL = "https://github.com/Solomonstery/HyperBackground/releases"
+    "https://github.com/QR2017/HyperBackground/releases/latest"
+internal const val RELEASES_URL = "https://github.com/QR2017/HyperBackground/releases"
 
 /** 一个版本章节：版本标题 + 该版本下的条目列表。 */
 internal data class ReleaseNotesEntry(val version: String, val notes: List<String>)

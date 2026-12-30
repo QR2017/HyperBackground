@@ -43,7 +43,6 @@ fun AboutPage(
     modifier: Modifier = Modifier,
     padding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp),
     onOpenChangelog: () -> Unit = {},
-    onOpenDonate: () -> Unit = {},
 ) {
     LazyColumn(
         modifier.fillMaxSize(),
@@ -56,7 +55,7 @@ fun AboutPage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { AppLabelCard(activity) }
-        item { AboutInfoCard(activity, onOpenChangelog, onOpenDonate) }
+        item { AboutInfoCard(activity, onOpenChangelog) }
     }
 }
 
@@ -196,42 +195,33 @@ private fun ShieldBadge(
     }
 }
 
-/** 关于信息卡：制作者、版本、酷安 / GitHub / 更新日志 / 请作者喝咖啡。 */
+/** 关于信息卡：版本 / GitHub / 更新日志。只保留与本仓库直接相关的入口。 */
 @Composable
 private fun AboutInfoCard(
     activity: MainActivity,
     onOpenChangelog: () -> Unit,
-    onOpenDonate: () -> Unit,
 ) {
     UiCard(activity, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(stringResource(R.string.author), style = MiuixTheme.textStyles.headline1)
             Text(
                 stringResource(R.string.current_version, BuildConfig.VERSION_NAME),
+                style = MiuixTheme.textStyles.headline1,
+            )
+            Text(
+                stringResource(R.string.about_reference),
+                fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(
-                    modifier = Modifier.weight(1f),
-                    text = stringResource(R.string.coolapk),
-                    onClick = { activity.openUrl("https://www.coolapk.com/u/18795532") },
-                )
-                TextButton(
-                    modifier = Modifier.weight(1f),
-                    text = stringResource(R.string.github),
-                    onClick = { activity.openUrl("https://github.com/Solomonstery/HyperBackground") },
-                )
-            }
+            TextButton(
+                modifier = Modifier.fillMaxWidth(),
+                text = stringResource(R.string.github),
+                onClick = { activity.openUrl("https://github.com/QR2017/HyperBackground") },
+            )
             TextButton(
                 modifier = Modifier.fillMaxWidth(),
                 text = stringResource(R.string.changelog),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 onClick = onOpenChangelog,
-            )
-            TextButton(
-                modifier = Modifier.fillMaxWidth(),
-                text = stringResource(R.string.donate),
-                onClick = onOpenDonate,
             )
         }
     }
