@@ -91,13 +91,6 @@ class HookEntry : XposedModule() {
         SettingsThemeOverride.install(packageName)
         TextColorOverride.installIfEnabled()
 
-        // 本 fork：浅色遮挡诊断追踪（默认开启，可在模块设置里关闭）。
-        // 只在 debug 诊断包中启用；正式修复上线后可整体移除。
-        if (BuildConfig.DIAG_TRACE) {
-            runCatching { DiagnosticsTrace.install() }
-                .onFailure { HookRuntime.log("[HyperBG-trace] install failed: $it") }
-        }
-
         if (settings) {
             // 「配置」栏目 - 设置页软件入口：往设置首页 Header 列表插入模块条目。
             SettingsHomeEntryHook.install(classLoader)
@@ -119,6 +112,16 @@ class HookEntry : XposedModule() {
         // 用户 2026-12-30 点明：这些页面的白块跟设置首页是同一个问题。
         if (BackgroundApplier.isWashCleanupPackageName(packageName)) {
             hookSettingsViewBackground()
+        }
+
+        // fix22：**只给「权限使用记录」一页补 attach 通道**（用户 2026-12-31 明确要求别扩大范围）。
+        //
+        // 该页滚动时新绑上来的行，底是 XML inflate 按主题直接挂的 StateListDrawable，
+        // 不经过 setBackground()，所以上面的回调收不到（日志：hookIn=389 但 bgHookCleared=0），
+        // 只能等 200ms 的布局回扫 → 用户看到「滑一下白一下」。
+        // 安装侧只装给安全中心进程；回调侧再用 Activity 类名判一次，同包其它页不生效。
+        if (packageName == BackgroundContract.PACKAGE_SECURITY_CENTER) {
+            hookSettingsViewAttached()
         }
 
         if (contacts) {
@@ -267,6 +270,27 @@ class HookEntry : XposedModule() {
         } catch (_: Throwable) {
             // View.setBackground 在所有进程都存在；只有设置类包会走到这里，
             // 其它包的 onSettingsViewBackgroundChanged 会因包名不匹配直接 return。
+        }
+    }
+
+    /**
+     * fix22：「权限使用记录」页专用 —— 行 attach 到窗口后补一次。
+     *
+     * 这一页滚动时新绑上来的行，底是 XML inflate 按主题直接挂的 `StateListDrawable`，
+     * 不走 `View.setBackground()`，所以 setBackground 回调收不到
+     * （1.4.9-diag-usage 日志：`hookIn=389` 但 `bgHookCleared=0`），
+     * 只能等 200ms 的 OnGlobalLayout 回扫 → 用户看到「滑一下白一下」。
+     *
+     * 作用域只到这一页：本函数只在安全中心进程安装，回调里再用 Activity 类名判一次。
+     */
+    private fun hookSettingsViewAttached() {
+        try {
+            hookMethod(View::class.java, "onAttachedToWindow") {
+                val view = thisObject as? View ?: return@hookMethod
+                BackgroundApplier.onSettingsViewAttached(view)
+            }
+        } catch (_: Throwable) {
+            // 低版本 framework 没有该方法时静默跳过，setBackground 通道仍在。
         }
     }
 

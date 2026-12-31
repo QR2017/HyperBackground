@@ -367,6 +367,61 @@ object BackgroundApplier {
     }
 
     /**
+     * fix22：**「权限使用记录」滚动时新绑上来的行，底不经过 `setBackground()`。**
+     *
+     * 1.4.9-diag-usage 日志（用户 2026-12-31 回传，37 文件）直接证据：
+     *  · 稳定态末帧 `pxWhiteCount=9~13/57`，纯白 **0**，行底已是 `bg=z2 argb=#14FFFFFF alpha=20`
+     *    —— 判据没问题，清底通道也没问题；
+     *  · 滚动瞬间的三帧（14:11:54 / 14:12:04 / 14:12:06）`36/57`、`30/57`、`15/57`，
+     *    行是 `bg=StateListDrawable argb=#FFFFFFFF alpha=255` 且 `fg=CardStateDrawable` 都在；
+     *  · 计数器 `hookIn=389 / rowWrap=120 / bgHookCleared=0 / noSess=0` ——
+     *    **setBackground hook 大量进来，一次都没清成**，因为这些行的底是 XML inflate
+     *    时按主题属性直接挂上的 `StateListDrawable`，压根不走 `setBackground()`。
+     *    剩下唯一补扫路径是 200ms 的 OnGlobalLayout → 白窗正好 200ms，用户看到「滑一下白一下」。
+     *
+     * 修法：attach 到窗口后 post 一帧，用现成的行背景通道补一次。白窗 200ms → 1 帧（约 16ms）。
+     * 判据一行不改（`wrapRowSurface` / `adaptSettingsOpaqueRowSurface` 原样复用）。
+     *
+     * **作用域刻意收窄到一页**（用户 2026-12-31 明确要求）：
+     * 安装侧只装给 `com.miui.securitycenter`（见 HookEntry.hookSettingsViewAttached），
+     * 这里再用 Activity 类名判一次 —— 同包的应用管理 / 隐私与安全不会跑新逻辑。
+     */
+    fun onSettingsViewAttached(view: View?) {
+        if (view == null) return
+        try {
+            val activity = findActivity(view.context) ?: return
+            // 第二道门：只认「权限使用记录」。其它页 attach 一次就 return，几乎零成本。
+            if (!activity.javaClass.name.contains(PERMISSION_USAGE_ACTIVITY, ignoreCase = true)) return
+            if (!isWashCleanupPackage(activity.packageName)) return
+            if (!settingsCleanupAllowedFor(activity.packageName)) return
+            if (!hasGlobalBackground(activity)) return
+            if (!isLightModeActivity(activity)) return
+            val content = activity.findViewById<View>(android.R.id.content) ?: return
+            if (view === content || !isDescendant(view, content)) return
+            if (isTransientPopup(view)) return
+            // attach 时还没测量，宽高必然是 0 —— 几何判据这时候一定不成立。
+            // 推迟到下一帧并复用 washPendingViews 去重，避免 RecyclerView 连续 attach 时排成一串。
+            val pendingKey = view
+            if (washPendingViews.put(pendingKey, true) == null) {
+                view.post {
+                    washPendingViews.remove(pendingKey)
+                    if (view.width <= 0 || view.height <= 0) return@post
+                    val act = findActivity(view.context) ?: return@post
+                    val session = (act.getAdditionalInstanceField(GLOBAL_SESSION) as? LayerSession)
+                        ?: (act.getAdditionalInstanceField(HOME_SESSION) as? LayerSession)
+                        ?: return@post
+                    hookRowWraps++
+                    session.wrapRowSurface(act, view)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 「权限使用记录」Activity 类名（attach 通道的作用域门）。 */
+    private const val PERMISSION_USAGE_ACTIVITY = "PermissionUsageRecord"
+
+    /**
      * 设置类页面「整屏级白色底板」的统一判据（diag35 定阈值，diag36 提成公共函数）。
      *
      * 主题壁纸实测是「三块 558x1198 纯白 ColorDrawable 竖排铺满整屏」：
