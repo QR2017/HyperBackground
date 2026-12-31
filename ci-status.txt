@@ -1,0 +1,129 @@
+run_id=52918066444
+sha=6cc4ddfa9bad8de4da3902202000370982207bf5
+job_status=success
+build_step=success
+package_step=success
+--- apksigner/keytool presence ---
+/opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64/bin/keytool
+keytool ok
+--- build.log tail (§ 只看最后 120 行) ---
+  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0  0      0   0      0   0      0      0      0                              0
+  0      0   0      0   0      0      0      0                              0100 143.3M 100 143.3M   0      0 177.9M      0                              0100 143.3M 100 143.3M   0      0 177.9M      0                              0100 143.3M 100 143.3M   0      0 177.9M      0                              0
+
+Welcome to Gradle 9.7.0!
+
+Here are the highlights of this release:
+ - Isolated Projects graduates to incubating
+ - Broader Configuration Cache compatibility
+ - More source locations in problem reports
+
+For more details see https://docs.gradle.org/9.7.0/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.7.0/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+
+> Configure project :app
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/build.gradle.kts:37:9: 'val resourceConfigurations: MutableSet<String>' is deprecated. Support for resource configurations will be removed. For language resource configurations in applications, use androidResources.localeFilters.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/build.gradle.kts:84:33: 'fun <U : Task> RegisteringDomainObjectDelegateProviderWithTypeAndAction<out TaskContainer, U>.provideDelegate(receiver: Any?, property: KProperty<*>): ExistingDomainObjectDelegate<TaskProvider<U>>' is deprecated. Use 'val task = tasks.register<Type>(name) { }' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/build.gradle.kts:84:33: 'fun <T : Any, C : PolymorphicDomainObjectContainer<T>, U : T> C.registering(type: KClass<U>, action: U.() -> Unit): RegisteringDomainObjectDelegateProviderWithTypeAndAction<out C, U>' is deprecated. Use 'val element = register<Type>(name) { }' instead. See the Gradle 9.6 upgrading guide.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/build.gradle.kts:84:33: 'fun <T> ExistingDomainObjectDelegate<out T>.getValue(receiver: Any?, property: KProperty<*>): T' is deprecated. Use the named() API instead. See the Gradle 9.6 upgrading guide.
+
+> Task :app:syncChangelogAsset
+> Task :app:preBuild
+> Task :app:preReleaseBuild
+> Task :app:mergeReleaseJniLibFolders
+> Task :app:mergeReleaseNativeLibs
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:generateReleaseBuildConfig
+
+> Task :app:stripReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libdexkit.so. Run with --info option to learn more.
+
+> Task :app:generateReleaseResValues
+> Task :app:extractReleaseNativeSymbolTables
+> Task :app:generateReleaseResources
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:packageReleaseResources
+> Task :app:processReleaseNavigationResources
+> Task :app:javaPreCompileRelease
+> Task :app:parseReleaseLocalResources
+> Task :app:mergeReleaseArtProfile
+> Task :app:generateReleaseRFile
+> Task :app:checkReleaseAarMetadata
+> Task :app:mapReleaseSourceSetPaths
+> Task :app:compileReleaseNavigationResources
+> Task :app:createReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksRelease
+> Task :app:mergeReleaseResources
+> Task :app:processReleaseMainManifest
+> Task :app:processReleaseManifest
+> Task :app:extractProguardFiles
+> Task :app:processReleaseManifestForPackage
+> Task :app:mergeReleaseStartupProfile
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:mergeReleaseAssets
+> Task :app:compressReleaseAssets
+> Task :app:processReleaseResources
+> Task :app:extractReleaseVersionControlInfo
+> Task :app:collectReleaseDependencies
+> Task :app:sdkReleaseDependencyData
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
+> Task :app:compileReleaseKotlin
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/BackgroundApplier.kt:2448:28 'var statusBarColor: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/BackgroundApplier.kt:2461:53 'var statusBarColor: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/BackgroundApplier.kt:2464:24 'var statusBarColor: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/SelfDrawnSurfaceSuppressor.kt:210:21 Unnecessary non-null assertion (!!) on a non-null receiver of type 'Class<*>'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/SelfDrawnSurfaceSuppressor.kt:334:21 Unnecessary non-null assertion (!!) on a non-null receiver of type 'Class<*>'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/SettingsHomeEntryHook.kt:68:49 Unchecked cast of 'Any?' to 'MutableList<Any>'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/SettingsThemeOverride.kt:123:23 'fun updateConfiguration(p0: Configuration!, p1: DisplayMetrics!): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/appearance/LogoDrawableLoader.kt:101:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/appearance/SettingsAppearanceApplier.kt:398:28 Unnecessary non-null assertion (!!) on a non-null receiver of type 'Class<*>'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dialpad/DialpadLayerSession.kt:75:29 Unnecessary safe call on a non-null receiver of type 'View'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/bar/FloatingBarMaterial.kt:36:22 'fun setColorFilter(p0: Int, p1: PorterDuff.Mode): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/card/DynamicCardMaterialHook.kt:97:80 This class is not recommended for use in Kotlin. Use 'kotlin.collections.List' instead.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/material/DynamicFrostDrawable.kt:88:18 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/popup/DynamicPopupBackground.kt:90:26 'fun setColorFilter(p0: Int, p1: PorterDuff.Mode): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/popup/DynamicPopupMaterialHook.kt:271:37 Condition is always 'true'.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/search/DynamicSearchMaterialHook.kt:265:29 'fun setColorFilter(p0: Int, p1: PorterDuff.Mode): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/topbar/DynamicActionBarHook.kt:356:32 'fun setColorFilter(p0: Int, p1: PorterDuff.Mode): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/dynamic/topbar/DynamicActionBarHook.kt:359:28 'fun setColorFilter(p0: Int, p1: PorterDuff.Mode): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/mydevice/DeviceInfoCardsView.kt:27:13 'lateinit' is unnecessary: definitely initialized in constructors.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/mydevice/DeviceInfoCardsView.kt:28:13 'lateinit' is unnecessary: definitely initialized in constructors.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/mydevice/HarmonyDeviceStyleView.kt:230:13 'lateinit' is unnecessary: definitely initialized in constructors.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/mydevice/HarmonyDeviceStyleView.kt:231:13 'lateinit' is unnecessary: definitely initialized in constructors.
+w: file:///home/runner/work/HyperBackground/HyperBackground/app/src/main/java/com/ciallo/hyperbackground/ui/pages/ChangelogPage.kt:147:37 Condition is always 'true'.
+
+> Task :app:compileReleaseJavaWithJavac
+> Task :app:mergeReleaseGeneratedProguardFiles
+> Task :app:processReleaseJavaRes
+> Task :app:expandReleaseArtProfileWildcards
+> Task :app:mergeReleaseJavaResource
+> Task :app:produceReleaseComposeMapping
+> Task :app:generateReleaseLintVitalReportModel
+> Task :app:reportReleaseComposeMappingErrors
+> Task :app:minifyReleaseWithR8
+> Task :app:lintVitalAnalyzeRelease
+> Task :app:mergeReleaseComposeMapping
+> Task :app:convertShrunkResourcesToBinaryRelease
+> Task :app:optimizeReleaseResources
+> Task :app:compileReleaseArtProfile
+> Task :app:lintVitalReportRelease
+> Task :app:lintVitalRelease
+> Task :app:packageRelease
+> Task :app:createReleaseApkListingFileRedirect
+> Task :app:assembleRelease
+
+[Incubating] Problems report is available at: file:///home/runner/work/HyperBackground/HyperBackground/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.7.0/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 3m 32s
+54 actionable tasks: 54 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.7.0/userguide/configuration_cache_enabling.html
+Built: /home/runner/work/HyperBackground/HyperBackground/dist/HyperBackground-v1.4.9.apk
