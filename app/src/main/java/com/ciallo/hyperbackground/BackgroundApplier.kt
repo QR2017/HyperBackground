@@ -2668,6 +2668,15 @@ object BackgroundApplier {
             // 这两处的共同点：**本身就是半透明白（alpha 40~250）的装饰条**，不是实心控件。
             // 实心按钮 / 图标 alpha=255，不会被这条命中（所以不会误伤原生按钮底板）。
             if (adaptTranslucentPillSurface(activity, view, bg)) return
+            // fix23：**吸顶分组标题条（「今天」那一条）是 TextView + 不透明近白 ColorDrawable。**
+            //
+            // 1.4.9-diag-usage 日志实测（权限使用记录）：
+            // `TextView#usage_item_float_title [48,0,1032x105] txt="今天" bg=ColorDrawable
+            //  argb=#FFF3F3F3 alpha=255 opaque=true` —— 纯不透明近白，滚动时不透明，
+            // 而它下面是半透明的行，视觉上「最上面一行不是透明的」。
+            // 它落不进任何既有通道：bg 是 ColorDrawable 不是卡片类底板（不是 knownWhiteCard），
+            // 类名是 textview 又被下面的排除表直接 return。
+            if (adaptSectionTitleStrip(activity, view, bg)) return
             // fix14：**MIUIX 白卡底板也挂在 TextView 上，不能因为类名是 textview 就被挡。**
             // fix13 日志（系统个性化详情页）实测：
             // `TextView#detail_recommend_title [1116x166] bg=CardDrawable cs=CardState argb=#FF000000`
@@ -2787,6 +2796,58 @@ object BackgroundApplier {
          *
          * @return true 表示已按胶囊通道处理过，调用方不必再走行 / 卡片通道。
          */
+        /**
+         * fix23：**吸顶分组标题条（「今天」那一条）是不透明近白 TextView，不是卡片。**
+         *
+         * 1.4.9-diag-usage 日志（权限使用记录）实测：
+         * `TextView#usage_item_float_title [48,0,1032x105] txt="今天"
+         *  bg=ColorDrawable argb=#FFF3F3F3 alpha=255 opaque=true`。
+         * 它是 RecyclerView 的分组吸顶条，纯不透明近白；下面各行已经透了，只剩它还是实的，
+         * 用户看到的就是「最上面今天那一行不是透明的」。
+         *
+         * 既有通道全漏：bg 是 ColorDrawable（不是卡片类底板，过不了 knownWhiteCard），
+         * 类名 textview 又被下面的排除表直接 return。所以单开一条，判据收得很紧：
+         *  · 采样色 **完全不透明** 且近白中性（minRGB ≥ 225、色差 ≤ 10）；
+         *  · **宽 ≥ 50% 屏宽**（标题条横跨整行，不是小标签）；
+         *  · **高 60~200**（是条不是整块面板，也不是单行文字）；
+         *  · 类名是 textview / linearlayout 这类文字容器。
+         * 处理：换成 SETTINGS_ROW_BG_LAYER_ALPHA（16.5%）的壳，文字由子内容照常绘制。
+         *
+         * @return true 表示已按标题条通道处理过。
+         */
+        private fun adaptSectionTitleStrip(activity: Activity, view: View, bg: Drawable): Boolean {
+            val screenW = activity.resources.displayMetrics.widthPixels
+            if (screenW <= 0) return false
+            if (view.width < (screenW * 0.50f).toInt()) return false
+            if (view.height < 60 || view.height > 200) return false
+            val color = sampleDrawableColor(bg) ?: return false
+            if (Color.alpha(color) != 255) return false
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            if (maxOf(r, g, b) - minOf(r, g, b) > 10) return false
+            if (minOf(r, g, b) < 225) return false
+            val cls = view.javaClass.name.lowercase()
+            if (!containsAny(cls, "textview", "linearlayout", "relativelayout", "framelayout")) {
+                return false
+            }
+            if (!bgWrappedViews.contains(view)) {
+                bgWrappedViews.add(view)
+                bgWrappedOriginals.add(bg)
+                BackgroundApplier.whiteRowWrapCount++
+                BackgroundApplier.rowWrapLog.append("title:")
+                    .append(cls.substringAfterLast('.'))
+                    .append('#').append(resourceEntryName(activity, view.id))
+                    .append('[').append(view.width).append('x').append(view.height).append("] ")
+                    .append(String.format("#%08X", color)).append('\n')
+                if (BackgroundApplier.rowWrapLog.length > 900) {
+                    BackgroundApplier.rowWrapLog.setLength(0)
+                }
+            }
+            view.background = AlphaForegroundDrawable(bg, SETTINGS_ROW_BG_LAYER_ALPHA)
+            return true
+        }
+
         private fun adaptTranslucentPillSurface(activity: Activity, view: View, bg: Drawable): Boolean {
             // fix19：直接摘底的胶囊（SIM 能力条），宿主的 setBackground 会反复把底设回来，
             // 所以不能“只摘一次然后记进 bgWrappedViews 不再处理”——那样只有第一次生效。
